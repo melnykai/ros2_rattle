@@ -1,0 +1,53 @@
+name: build
+
+# Push-only on purpose: this job runs on a self-hosted runner (the maintainer's
+# machine), so it must never execute code from a fork. There is deliberately no
+# `pull_request` trigger, and the repo additionally requires approval for all
+# external contributors. Use workflow_dispatch to re-run it by hand.
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: bazel build (unproved)
+    runs-on: [self-hosted, linux, x64, ros2]
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Link the local Rattle clone
+        # MODULE.bazel points at ../rattle/rattle via local_path_override. The
+        # checkout lives in the runner's _work tree, so recreate that relative
+        # path as a symlink to the real clone. RATTLE_DIR comes from the
+        # runner's .env (kept off the public repo).
+        run: |
+          test -n "$RATTLE_DIR" || { echo "RATTLE_DIR not set on the runner"; exit 1; }
+          mkdir -p ../rattle
+          ln -sfn "$RATTLE_DIR" ../rattle/rattle
+          test -x ../rattle/rattle/build/rattle || { echo "rattle compiler not found via RATTLE_DIR"; exit 1; }
+
+      - name: Build all four nodes
+        run: |
+          export PATH="$HOME/.local/bin:/usr/bin:/bin"
+          source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
+          bazel build \
+            //talker:talker //listener:listener \
+            //cpp_talker:cpp_talker //cpp_listener:cpp_listener \
+            --disk_cache="$HOME/.cache/bazel-ci-ros2rattle" \
+            --jobs=4
+
+      - name: Confirm the binaries exist
+        run: |
+          for b in talker/talker listener/listener \
+                   cpp_talker/cpp_talker cpp_listener/cpp_listener; do
+            test -x "bazel-bin/$b" && echo "ok: $b" || { echo "missing: $b"; exit 1; }
+          done

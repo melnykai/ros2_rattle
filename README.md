@@ -66,15 +66,23 @@ The built programs are at `bazel-bin/talker/talker`,
 
 ## Build status
 
-![build: verified locally](https://img.shields.io/badge/build-verified%20locally-brightgreen.svg)
-![CI: none](https://img.shields.io/badge/CI-none-lightgrey.svg)
+[![build](https://github.com/melnykai/ros2_rattle/actions/workflows/build.yml/badge.svg)](https://github.com/melnykai/ros2_rattle/actions/workflows/build.yml)
 
-There is **no continuous integration**: the build needs the prebuilt Rattle
-compiler and a full ROS 2 install, neither of which is reproducible on a stock
-GitHub Actions runner, so the badge above reflects a manual build, not a hosted
-pipeline. Last verified **2026-12-21** on this toolchain:
+CI runs on a **self-hosted runner**, because the build needs the prebuilt
+Rattle compiler and a full ROS 2 install — neither is reproducible on a stock
+GitHub-hosted runner. The [`build`](.github/workflows/build.yml) workflow builds
+all four nodes on every push to `main` (and on manual dispatch). It is
+deliberately **push-only**: there is no `pull_request` trigger, and the repo
+requires approval for all external contributors, so no fork can run code on the
+runner's machine. See [Self-hosted CI](#self-hosted-ci) for how the runner is
+set up.
 
-| Target | Build | Run |
+The build is **unproved** (`proved = False`) — it compiles and links, it proves
+nothing. CI checks the build only; the run column below was verified by hand
+(running ROS nodes is time- and network-dependent and is not part of CI). Last
+manual run verification **2026-12-21**:
+
+| Target | CI build | Manual run |
 | --- | --- | --- |
 | `//talker:talker` | ✅ | ✅ `ros2 topic echo /chatter` |
 | `//listener:listener` | ✅ | ✅ heard the talker |
@@ -82,9 +90,7 @@ pipeline. Last verified **2026-12-21** on this toolchain:
 | `//cpp_listener:cpp_listener` | ✅ | ✅ incl. against the stock C++ talker |
 
 Toolchain: Rattle compiler at `../rattle/rattle/build/rattle`, Bazel 9.3.1,
-ROS 2 Lyrical Luth on Ubuntu 26.04 (`x86_64`). Unproved build (`proved =
-False`) — it proves nothing. To reproduce, run the `bazel build` above, then
-the steps under "Run".
+ROS 2 Lyrical Luth on Ubuntu 26.04 (`x86_64`).
 
 ## Run
 
@@ -226,6 +232,34 @@ sudo apt install -y ros-lyrical-ros-base
 `ros-base` includes the `ros2` command-line tools, so `ros2 topic echo`
 works without any extra package. To re-create the .deb if the scratch copy is
 gone, download `ros2-apt-source_1.3.0.resolute_all.deb` from the release above.
+
+## Self-hosted CI
+
+The [`build`](.github/workflows/build.yml) workflow targets a self-hosted
+runner labelled `self-hosted, linux, x64, ros2`. The runner lives on the
+maintainer's machine (the only place the Rattle compiler and ROS 2 are
+installed) and runs as an unprivileged user under systemd, started once with:
+
+```sh
+cd ~/actions-runner-ros2rattle
+# register (one-off; token from the repo's Settings → Actions → Runners)
+./config.sh --url https://github.com/melnykai/ros2_rattle \
+            --labels self-hosted,linux,x64,ros2 --unattended
+# install + start as a service (needs sudo once)
+sudo ./svc.sh install && sudo ./svc.sh start
+```
+
+Two machine-specific paths are supplied to the job through a `.env` file in the
+runner directory, so they stay out of this public repo:
+
+```
+RATTLE_DIR=/path/to/rattle/rattle     # the clone, holds build/rattle
+ROS_SETUP=/opt/ros/lyrical/setup.bash # sourced before bazel
+```
+
+Safety: the runner only ever runs trusted code — the workflow has no
+`pull_request` trigger, the repo requires approval for all external
+contributors, and the default workflow token is read-only.
 
 ## Status
 
