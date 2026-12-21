@@ -26,12 +26,16 @@ genrule(
     name = "shim_archive",
     srcs = ["shim.c"],
     outs = ["libshim.a"],
-    cmd = "cc -c -fPIC -o shim.o $(location shim.c) " +
+    # Compile to $@.o, a name unique to this target, not a fixed "shim.o":
+    # .bazelrc sets --spawn_strategy=local (so the genrule can read /opt/ros),
+    # which runs genrules unsandboxed in a shared exec root. A fixed name would
+    # let the four packages' shim genrules clobber one another under --jobs>1.
+    cmd = "cc -c -fPIC -o $@.o $(location shim.c) " +
           " ".join([
               "-isystem " + ROS + "/include/" + package
               for package in _INCLUDE_PACKAGES
           ]) +
-          " && ar rcs $@ shim.o",
+          " && ar rcs $@ $@.o",
 )
 
 cc_import(
