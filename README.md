@@ -158,6 +158,15 @@ timer** and publishes immediately. The result is the first-message drop:
 
 ![The Rattle port of demo_nodes_cpp with no timer: the talker publishes Hello World 1..5, the listener hears 2..5 — message 1 is dropped because it is sent before a subscriber is matched.](demo-cpp.gif)
 
+For comparison, the stock C++ `demo_nodes_cpp` (same output, drawn the same
+way) — its 1-second timer delays the first publish until after discovery, so
+the listener starts at **1** and nothing is dropped:
+
+![The stock C++ demo_nodes_cpp talker and listener: with the 1-second timer the listener hears Hello World 1, 2, 3, 4 — nothing dropped.](demo-cpp-stock.gif)
+
+So the two GIFs differ only by the timer: `demo-cpp.gif` (Rattle, no timer)
+starts at 2, `demo-cpp-stock.gif` (C++, timer) starts at 1.
+
 ```sh
 source /opt/ros/lyrical/setup.bash
 ./bazel-bin/cpp_talker/cpp_talker        # publishes Hello World: 1, 2, 3, …
@@ -169,8 +178,9 @@ listener` drops message 1 the same way, and stock `demo_nodes_cpp talker`
 (timer) → `cpp_listener` drops nothing. `cpp_talker` has a
 `WAIT_FOR_SUBSCRIBER` constant (default `false`) that, when `true`, waits for a
 matched subscriber before the first publish — which is what the C++ timer buys,
-and it delivers `Hello World: 1`. GIF reproducible with `demo/capture_cpp.py`
-and `demo/render_cpp.py`.
+and it delivers `Hello World: 1`. GIFs reproducible with `demo/capture_cpp.py`
++ `demo/render_cpp.py` (Rattle port) and `demo/capture_stock.py` +
+`demo/render_cpp_stock.py` (the stock C++ counterpart).
 
 ## Installing ROS 2
 
