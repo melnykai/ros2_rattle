@@ -1,0 +1,102 @@
+//! A minimal ROS 2 action client, in Rattle.
+//!
+//! It sends one `example_interfaces/action/Fibonacci` goal (an order), prints
+//! the feedback as the sequence grows, and prints the final result. The ROS
+//! work is in the C shim (`fib_client/shim.c`); this file holds `main`, picks
+//! the order, drives the spin loop, and formats the output. Unproved build,
+//! `#[unconfined]` `main`.
+//!
+//! Works against the Rattle server (fib_server) or any Fibonacci action server.
+
+use std::ffi::c_void;
+
+unsafe extern "C" {
+    // Starts ROS and returns an opaque handle, or a null pointer on failure.
+    fn ros_fib_client_create() -> *mut c_void;
+
+    // Waits up to `timeout_ms` for the server. 1 if available, 0 timeout, -1 err.
+    fn ros_fib_client_wait_for_server(handle: *mut c_void, timeout_ms: u64) -> i64;
+
+    // Sends a goal and waits for it to be accepted. 1 accepted, 0 rejected or
+    // timed out, -1 on error.
+    fn ros_fib_client_send_goal(handle: *mut c_void, order: i64, timeout_ms: u64) -> i64;
+
+    // Waits for the next event: 2 result, 1 feedback, 0 timeout, 3 other, -1 err.
+    fn ros_fib_client_spin(handle: *mut c_void, timeout_ms: u64) -> i64;
+
+    // Accessors for the latest feedback and the final result sequences.
+    fn ros_fib_client_feedback_len(handle: *mut c_void) -> i64;
+    fn ros_fib_client_feedback_at(handle: *mut c_void, i: u64) -> i64;
+    fn ros_fib_client_result_len(handle: *mut c_void) -> i64;
+    fn ros_fib_client_result_at(handle: *mut c_void, i: u64) -> i64;
+
+    // Shuts ROS down and frees the handle.
+    fn ros_fib_client_destroy(handle: *mut c_void);
+}
+
+/// The Fibonacci order to request.
+const ORDER: i64 = 10;
+
+#[unconfined]
+fn main() -> u8 {
+    let handle = unsafe { ros_fib_client_create() };
+    if handle.is_null() {
+        println!("rattle_fibonacci_client: could not start ROS 2");
+        return 1;
+    }
+
+    if unsafe { ros_fib_client_wait_for_server(handle, 5000) } != 1 {
+        println!("rattle_fibonacci_client: no fibonacci server within 5 s");
+        unsafe { ros_fib_client_destroy(handle) };
+        return 1;
+    }
+
+    if unsafe { ros_fib_client_send_goal(handle, ORDER, 5000) } != 1 {
+        println!("rattle_fibonacci_client: goal rejected or timed out");
+        unsafe { ros_fib_client_destroy(handle) };
+        return 1;
+    }
+    println!("goal accepted: fibonacci order {ORDER}");
+
+    let mut status: u8 = 0;
+    loop {
+        let event = unsafe { ros_fib_client_spin(handle, 5000) };
+        if event == -1 {
+            println!("rattle_fibonacci_client: spin failed");
+            status = 1;
+            break;
+        }
+        if event == 0 {
+            println!("rattle_fibonacci_client: timed out waiting for the result");
+            status = 1;
+            break;
+        }
+        if event == 1 {
+            let len = unsafe { ros_fib_client_feedback_len(handle) };
+            let mut line = format!("feedback:");
+            let mut i: i64 = 0;
+            while i < len {
+                let value = unsafe { ros_fib_client_feedback_at(handle, i as u64) };
+                line = format!("{line} {value}");
+                i += 1;
+            }
+            println!("{line}");
+        }
+        if event == 2 {
+            let len = unsafe { ros_fib_client_result_len(handle) };
+            let mut line = format!("result:");
+            let mut i: i64 = 0;
+            while i < len {
+                let value = unsafe { ros_fib_client_result_at(handle, i as u64) };
+                line = format!("{line} {value}");
+                i += 1;
+            }
+            println!("{line}");
+            break;
+        }
+        // event == 3: other traffic (status); keep waiting.
+    }
+
+    unsafe { ros_fib_client_destroy(handle) };
+    status
+}

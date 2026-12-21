@@ -1,0 +1,102 @@
+//! A minimal ROS 2 action server, in Rattle.
+//!
+//! It offers `example_interfaces/action/Fibonacci` on the action name
+//! `fibonacci`: for each goal (an `order`) it produces that many Fibonacci
+//! numbers, publishing the growing sequence as feedback and returning it as the
+//! result. The ROS work — the goal, result and cancel services and the feedback
+//! and status publishers — is in the C shim (`fib_server/shim.c`); this file
+//! holds `main`, the serve loop, and the Fibonacci maths itself. Unproved
+//! build, `#[unconfined]` `main`.
+//!
+//! Drive it with the Rattle client (fib_client) or by hand:
+//!   ros2 action send_goal /fibonacci example_interfaces/action/Fibonacci "{order: 10}" --feedback
+
+use std::ffi::c_void;
+use std::thread;
+use std::time::Duration;
+
+unsafe extern "C" {
+    // Starts ROS and returns an opaque handle, or a null pointer on failure.
+    fn ros_fib_server_create() -> *mut c_void;
+
+    // Services the action for up to `timeout_ms`. Returns the `order` of a newly
+    // accepted goal (>= 0) — compute it now — or -1 when nothing needs us this
+    // round, or -2 on error.
+    fn ros_fib_server_take_goal(handle: *mut c_void, timeout_ms: u64) -> i64;
+
+    // Appends one value to the sequence and publishes it as feedback.
+    fn ros_fib_server_push(handle: *mut c_void, value: i64) -> i64;
+
+    // Marks the current goal succeeded and makes its result available.
+    fn ros_fib_server_finish(handle: *mut c_void) -> i64;
+
+    // Shuts ROS down and frees the handle.
+    fn ros_fib_server_destroy(handle: *mut c_void);
+}
+
+/// How many goals to serve before shutting down. 0 means run forever.
+const LIMIT: u64 = 0;
+
+#[unconfined]
+fn main() -> u8 {
+    let handle = unsafe { ros_fib_server_create() };
+    if handle.is_null() {
+        println!("rattle_fibonacci_server: could not start ROS 2");
+        return 1;
+    }
+    println!("rattle_fibonacci_server: ready on /fibonacci");
+
+    let mut served: u64 = 0;
+    loop {
+        let order = unsafe { ros_fib_server_take_goal(handle, 1000) };
+        if order == -2 {
+            println!("rattle_fibonacci_server: serve failed");
+            break;
+        }
+        if order == -1 {
+            // Nothing to do this round (or a result request was answered).
+            continue;
+        }
+
+        println!("goal accepted: fibonacci order {order}");
+        // The node's logic, in Rattle: produce `order` Fibonacci numbers,
+        // pushing each (which publishes feedback). wrapping_add avoids trapping
+        // if a long sequence overflows i32 on the wire.
+        let mut a: i64 = 0;
+        let mut b: i64 = 1;
+        let mut i: i64 = 0;
+        let mut ok = true;
+        while i < order {
+            if unsafe { ros_fib_server_push(handle, a) } != 0 {
+                println!("rattle_fibonacci_server: feedback failed");
+                ok = false;
+                break;
+            }
+            let next = a.wrapping_add(b);
+            a = b;
+            b = next;
+            i += 1;
+            // A small pause so the goal behaves like real work and the feedback
+            // is visible as the sequence grows (as the standard Fibonacci demo
+            // does). Remove it and the whole sequence is produced at once.
+            thread::sleep(Duration::from_millis(300));
+        }
+        if !ok {
+            break;
+        }
+
+        if unsafe { ros_fib_server_finish(handle) } != 0 {
+            println!("rattle_fibonacci_server: finish failed");
+            break;
+        }
+        println!("goal done: returned {order} numbers");
+
+        served += 1;
+        if LIMIT != 0 && served >= LIMIT {
+            break;
+        }
+    }
+
+    unsafe { ros_fib_server_destroy(handle) };
+    0
+}

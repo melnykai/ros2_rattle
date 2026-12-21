@@ -58,13 +58,16 @@ From this `ros/` folder:
 ```sh
 bazel build //talker:talker //listener:listener \
             //cpp_talker:cpp_talker //cpp_listener:cpp_listener \
-            //add_server:add_server //add_client:add_client
+            //add_server:add_server //add_client:add_client \
+            //fib_server:fib_server //fib_client:fib_client
 ```
 
 The built programs are at `bazel-bin/talker/talker`,
 `bazel-bin/listener/listener`, the `cpp_*` ports under `bazel-bin/cpp_*/` (see
-"A Rattle port of the C++ demo" below), and the service pair under
-`bazel-bin/add_server/` and `bazel-bin/add_client/` (see "A service" below).
+"A Rattle port of the C++ demo" below), the service pair under
+`bazel-bin/add_server/` and `bazel-bin/add_client/` (see "A service" below),
+and the action pair under `bazel-bin/fib_server/` and `bazel-bin/fib_client/`
+(see "An action" below).
 
 ## Build status
 
@@ -73,22 +76,23 @@ The built programs are at `bazel-bin/talker/talker`,
 CI runs on a **self-hosted runner**, because the build needs the prebuilt
 Rattle compiler and a full ROS 2 install — neither is reproducible on a stock
 GitHub-hosted runner. The [`build`](.github/workflows/build.yml) workflow builds
-all six nodes on every push to `main` (and on manual dispatch), then
-**smoke-runs three exchanges** — the `std_msgs` talker → listener, the `cpp_*`
-port talker → listener, and the `AddTwoInts` service server → client — starting
-the nodes and confirming the far end actually receives what the near end sent
-(each pinned to its own `ROS_DOMAIN_ID`, localhost-only, so they cannot disturb
-each other or other ROS traffic on the machine). It is deliberately
-**push-only**: there is no `pull_request` trigger, and the repo
+all eight nodes on every push to `main` (and on manual dispatch), then
+**smoke-runs four exchanges** — the `std_msgs` talker → listener, the `cpp_*`
+port talker → listener, the `AddTwoInts` service server → client, and the
+`Fibonacci` action server → client — starting the nodes and confirming the far
+end actually receives what the near end sent (each pinned to its own
+`ROS_DOMAIN_ID`, localhost-only, so they cannot disturb each other or other ROS
+traffic on the machine). It is deliberately **push-only**: there is no
+`pull_request` trigger, and the repo
 requires approval for all external contributors, so no fork can run code on the
 runner's machine. See [Self-hosted CI](#self-hosted-ci) for how the runner is
 set up.
 
 The build is **unproved** (`proved = False`) — it compiles and links, it proves
-nothing. CI builds all six nodes and smoke-runs the three exchanges above, each
-on its own ROS domain. Interop against the *stock* C++ nodes was additionally
-verified by hand (it depends on separately launched external nodes and stays
-out of CI). Last manual interop verification **2026-12-22**:
+nothing. CI builds all eight nodes and smoke-runs the four exchanges above, each
+on its own ROS domain. Interop against the *stock* ROS 2 tooling was
+additionally verified by hand (it depends on separately launched external nodes
+and stays out of CI). Last manual interop verification **2026-12-22**:
 
 | Target | CI build | Run |
 | --- | --- | --- |
@@ -98,6 +102,8 @@ out of CI). Last manual interop verification **2026-12-22**:
 | `//cpp_listener:cpp_listener` | ✅ | ✅ CI round-trip; by hand vs stock C++ talker |
 | `//add_server:add_server` | ✅ | ✅ CI service; by hand vs stock C++ client |
 | `//add_client:add_client` | ✅ | ✅ CI service; by hand vs stock C++ server |
+| `//fib_server:fib_server` | ✅ | ✅ CI action; by hand vs `ros2 action send_goal` |
+| `//fib_client:fib_client` | ✅ | ✅ CI action: feedback + result |
 
 Toolchain: Rattle compiler at `../rattle/rattle/build/rattle`, Bazel 9.3.1,
 ROS 2 Lyrical Luth on Ubuntu 26.04 (`x86_64`).
@@ -258,6 +264,42 @@ ros2 service call /add_two_ints example_interfaces/srv/AddTwoInts "{a: 2, b: 3}"
 
 GIF reproducible with `demo/capture_service.py` + `demo/render_service.py`.
 
+## An action: Fibonacci (long-running goal)
+
+ROS 2's third core pattern is the **action** — a long-running goal that streams
+feedback and ends with a result. It is the most involved: under one action name,
+`rcl_action` runs a goal service, a result service and a cancel service, plus
+feedback and status publishers. `fib_server` and `fib_client` implement
+`example_interfaces/action/Fibonacci` on the action name `fibonacci`: the client
+asks for an `order`, the server produces that many Fibonacci numbers, publishing
+the growing sequence as feedback and returning it as the result.
+
+![The Rattle Fibonacci action: fib_client requests order 10, prints feedback growing 0, 0 1, 0 1 1, ... up to the full sequence, then the result 0 1 1 2 3 5 8 13 21 34.](demo-fib.gif)
+
+As before, the C shim (`fib_server/shim.c`, `fib_client/shim.c`) wraps all of
+`rcl_action` behind opaque handles and plain-scalar steps, and the Rattle
+program holds the loop. The server **computes the sequence in Rattle**, pushing
+each value (which publishes feedback) 300 ms apart so the goal behaves like real
+work, then completing the goal with the result. The client sends a goal, waits
+for it to be accepted, then spins — printing each feedback and finally the
+result.
+
+Run them in two terminals (ROS sourced in both):
+
+```sh
+./bazel-bin/fib_server/fib_server     # prints: rattle_fibonacci_server: ready on /fibonacci
+./bazel-bin/fib_client/fib_client     # prints feedback growing, then: result: 0 1 1 2 3 ...
+```
+
+The server is wire-compatible with the stock tooling — a plain
+`ros2 action send_goal` drives it and reports `SUCCEEDED`:
+
+```sh
+ros2 action send_goal /fibonacci example_interfaces/action/Fibonacci "{order: 10}" --feedback
+```
+
+GIF reproducible with `demo/capture_fib.py` + `demo/render_fib.py`.
+
 ## Installing ROS 2
 
 Lyrical Luth ships Tier-1 debs for Ubuntu 26.04 (Resolute Raccoon). The
@@ -309,12 +351,13 @@ contributors, and the default workflow token is read-only.
 
 ## Status
 
-Two ROS 2 patterns in Rattle: **topics** (the talker and listener, plus the
-timer-less `cpp_*` port of `demo_nodes_cpp`) and a **service** (the `AddTwoInts`
-`add_server`/`add_client`). All build and run on ROS 2 Lyrical (Ubuntu 26.04),
-verified by running the nodes together and against the stock C++ nodes. It is
-an **unproved** build — it proves nothing. Not covered here: QoS and parameter
-tuning, actions, and a by-hand (non-Bazel) link.
+All three of ROS 2's core patterns in Rattle: **topics** (the talker and
+listener, plus the timer-less `cpp_*` port of `demo_nodes_cpp`), a **service**
+(the `AddTwoInts` `add_server`/`add_client`), and an **action** (the `Fibonacci`
+`fib_server`/`fib_client`). All build and run on ROS 2 Lyrical (Ubuntu 26.04),
+verified by running the nodes together and against the stock ROS 2 tooling. It
+is an **unproved** build — it proves nothing. Not covered here: QoS and
+parameter tuning, goal cancellation, and a by-hand (non-Bazel) link.
 
 ## License
 

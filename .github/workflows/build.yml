@@ -43,6 +43,7 @@ jobs:
             //talker:talker //listener:listener \
             //cpp_talker:cpp_talker //cpp_listener:cpp_listener \
             //add_server:add_server //add_client:add_client \
+            //fib_server:fib_server //fib_client:fib_client \
             --disk_cache="$HOME/.cache/bazel-ci-ros2rattle" \
             --jobs=4
 
@@ -50,7 +51,8 @@ jobs:
         run: |
           for b in talker/talker listener/listener \
                    cpp_talker/cpp_talker cpp_listener/cpp_listener \
-                   add_server/add_server add_client/add_client; do
+                   add_server/add_server add_client/add_client \
+                   fib_server/fib_server fib_client/fib_client; do
             test -x "bazel-bin/$b" && echo "ok: $b" || { echo "missing: $b"; exit 1; }
           done
 
@@ -142,5 +144,30 @@ jobs:
             echo "service smoke test passed"
           else
             echo "::error::add_client did not get the expected sum from add_server"
+            exit 1
+          fi
+
+      - name: Smoke-run the Fibonacci action (server + client)
+        # Long-running goal with feedback and a result: start the Rattle action
+        # server, run the Rattle client (one order-10 goal), and confirm it got
+        # the full Fibonacci sequence back. Its own ROS_DOMAIN_ID, localhost-only.
+        run: |
+          set +e
+          export PATH="$HOME/.local/bin:/usr/bin:/bin"
+          source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
+          export ROS_DOMAIN_ID=56 ROS_LOCALHOST_ONLY=1
+          ./bazel-bin/fib_server/fib_server > fib_server.out 2>&1 &
+          SPID=$!
+          sleep 1.5
+          timeout 25 ./bazel-bin/fib_client/fib_client > fib_client.out 2>&1
+          rc=$?
+          kill "$SPID" 2>/dev/null
+          wait "$SPID" 2>/dev/null
+          echo "--- fib_server stdout ---"; cat fib_server.out
+          echo "--- fib_client stdout (rc=$rc) ---"; cat fib_client.out
+          if grep -q "result: 0 1 1 2 3 5 8 13 21 34" fib_client.out; then
+            echo "fibonacci action smoke test passed"
+          else
+            echo "::error::fib_client did not get the expected Fibonacci result"
             exit 1
           fi
