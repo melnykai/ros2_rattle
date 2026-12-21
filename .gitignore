@@ -1,0 +1,4 @@
+/bazel-*
+/MODULE.bazel.lock
+demo/pair_events.jsonl
+demo/stock_events.jsonl

@@ -1,0 +1,61 @@
+//! A minimal ROS 2 talker node, in Rattle.
+//!
+//! It publishes a std_msgs/msg/String on the topic `chatter` once a second,
+//! so that `ros2 topic echo /chatter` shows the messages. The ROS work is in
+//! the C shim (`talker/shim.c`); this file holds `main` and the loop.
+//!
+//! This is an unproved build (`proved = False` in BUILD.bazel). `main` is
+//! `#[unconfined]` because it prints and calls foreign code, so it promises
+//! nothing; the shim's three functions carry no contracts.
+
+use std::ffi::{c_int, c_void};
+use std::thread;
+use std::time::Duration;
+
+unsafe extern "C" {
+    // Starts ROS and returns an opaque handle, or a null pointer on failure.
+    fn ros_talker_create() -> *mut c_void;
+
+    // Publishes one message. The slice becomes a (pointer, length) pair on
+    // the C side, as the FFI guide describes. Returns 0 on success.
+    fn ros_talker_publish(handle: *mut c_void, text: &[u8]) -> c_int;
+
+    // Shuts ROS down and frees the handle.
+    fn ros_talker_destroy(handle: *mut c_void);
+}
+
+/// How many messages to publish before shutting down cleanly and returning.
+/// 0 means run forever and stop with Ctrl-C, as a normal ROS 2 talker does.
+/// Set this to a small number to see the clean-shutdown path.
+const LIMIT: u64 = 0;
+
+#[unconfined]
+fn main() -> u8 {
+    let handle = unsafe { ros_talker_create() };
+    if handle.is_null() {
+        println!("rattle_talker: could not start ROS 2");
+        return 1;
+    }
+
+    let mut count: u64 = 0;
+    loop {
+        let message = format!("Hello, Rattle! {count}");
+        let status = unsafe { ros_talker_publish(handle, message.as_bytes()) };
+        if status != 0 {
+            println!("rattle_talker: publish failed");
+            break;
+        }
+        println!("Publishing: {message}");
+        count += 1;
+
+        if LIMIT != 0 && count >= LIMIT {
+            break;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+
+    // Stop ROS before `main` returns: the process exits through libc while
+    // ROS's discovery and middleware threads are still running.
+    unsafe { ros_talker_destroy(handle) };
+    0
+}

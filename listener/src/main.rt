@@ -1,0 +1,64 @@
+//! A minimal ROS 2 listener node, in Rattle.
+//!
+//! It subscribes to the topic `chatter` and prints each std_msgs/msg/String
+//! it receives. The ROS work is in the C shim (`listener/shim.c`); this file
+//! holds `main` and the receive loop. Like the talker, it is an unproved
+//! build and `main` is `#[unconfined]`.
+
+use std::ffi::c_void;
+use std::str;
+
+unsafe extern "C" {
+    // Starts ROS and returns an opaque handle, or a null pointer on failure.
+    fn ros_listener_create() -> *mut c_void;
+
+    // Waits up to `timeout_ms` for a message. The slice becomes a (pointer,
+    // length) pair on the C side. Returns the message length in bytes (which
+    // may exceed the slice), -1 on timeout, or -2 on error.
+    fn ros_listener_take(handle: *mut c_void, out: &mut [u8], timeout_ms: u64) -> i64;
+
+    // Shuts ROS down and frees the handle.
+    fn ros_listener_destroy(handle: *mut c_void);
+}
+
+/// How many messages to receive before shutting down cleanly and returning.
+/// 0 means run forever and stop with Ctrl-C, as a normal ROS 2 listener does.
+const LIMIT: u64 = 0;
+
+#[unconfined]
+fn main() -> u8 {
+    let handle = unsafe { ros_listener_create() };
+    if handle.is_null() {
+        println!("rattle_listener: could not start ROS 2");
+        return 1;
+    }
+
+    let mut buffer = [0u8; 256];
+    let mut heard: u64 = 0;
+    loop {
+        let length = unsafe { ros_listener_take(handle, &mut buffer[..], 1000) };
+        if length == -2 {
+            println!("rattle_listener: take failed");
+            break;
+        }
+        if length < 0 {
+            // Timed out with no message this second; keep waiting.
+            continue;
+        }
+
+        let full = length as usize;
+        let copied = if full < buffer.len() { full } else { buffer.len() };
+        match str::from_utf8(&buffer[..copied]) {
+            Ok(text) => println!("I heard: {text}"),
+            Err(_) => println!("I heard {full} bytes (not UTF-8)"),
+        }
+
+        heard += 1;
+        if LIMIT != 0 && heard >= LIMIT {
+            break;
+        }
+    }
+
+    unsafe { ros_listener_destroy(handle) };
+    0
+}

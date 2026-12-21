@@ -1,0 +1,75 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+
+# The ROS 2 install prefix. Lyrical Luth is the distribution for Ubuntu 26.04.
+# ROS lays its headers out as include/<pkg>/<pkg>/..., so each package needs
+# its own -isystem directory. These eleven are exactly the packages the shim
+# pulls in (found with `gcc -M` against the install); the libraries below are
+# the ones it links.
+ROS = "/opt/ros/lyrical"
+
+_INCLUDE_PACKAGES = [
+    "builtin_interfaces",
+    "rcl",
+    "rcl_yaml_param_parser",
+    "rcutils",
+    "rmw",
+    "rosidl_dynamic_typesupport",
+    "rosidl_runtime_c",
+    "rosidl_typesupport_interface",
+    "service_msgs",
+    "std_msgs",
+    "type_description_interfaces",
+]
+
+# Bazel's cc_* compile actions reject the absolute ROS include paths as
+# "outside the execution root". A genrule is not subject to that check and,
+# with --spawn_strategy=local (see .bazelrc), reads /opt/ros directly. It
+# compiles the shim to a static archive, which cc_import then hands to the
+# cc_library as a precompiled library.
+genrule(
+    name = "shim_archive",
+    srcs = ["shim.c"],
+    outs = ["libshim.a"],
+    cmd = "cc -c -fPIC -o shim.o $(location shim.c) " +
+          " ".join([
+              "-isystem " + ROS + "/include/" + package
+              for package in _INCLUDE_PACKAGES
+          ]) +
+          " && ar rcs $@ shim.o",
+)
+
+cc_import(
+    name = "shim_import",
+    static_library = ":libshim.a",
+)
+
+cc_library(
+    name = "shim",
+    deps = [":shim_import"],
+    linkopts = [
+        "-L" + ROS + "/lib",
+        "-Wl,-rpath," + ROS + "/lib",
+        "-lrcl",
+        "-lrmw",
+        "-lrcutils",
+        "-lrosidl_runtime_c",
+        "-lrosidl_typesupport_c",
+        "-lstd_msgs__rosidl_typesupport_c",
+        "-lstd_msgs__rosidl_generator_c",
+    ],
+)
+
+# The Rattle program holds `main`; `cc_deps` links the shim (and, through it,
+# the ROS libraries and libc) into the image, then joins the program to it.
+# `proved = False` is the unproved build the task asks for. `foreign_stack` is
+# generous because rcl init and the DDS middleware run on the caller's stack
+# and the 100 KiB default may be too small (suspect this first on a fault).
+rattle_binary(
+    name = "talker",
+    cc_deps = [":shim"],
+    foreign_stack = "2097152",
+    proved = False,
+    deps = ["@rattle//library/std"],
+)

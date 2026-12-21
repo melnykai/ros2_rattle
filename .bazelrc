@@ -1,0 +1,10 @@
+# Options that Rattle's own .bazelrc also sets.
+build --sandbox_default_allow_network=false
+build --keep_going
+test --test_output=errors
+
+# The C shim links against a system ROS 2 install under /opt/ros. Build the
+# shim locally so the compiler and linker see those absolute paths and the
+# sourced-free environment does not hide them. (Rattle's own steps are
+# unaffected; they take no system libraries.)
+build --spawn_strategy=local

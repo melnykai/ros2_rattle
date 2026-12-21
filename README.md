@@ -1,0 +1,166 @@
+# A ROS 2 talker (and listener) node in Rattle
+
+A minimal ROS 2 **talker**: it publishes a `std_msgs/msg/String` on the topic
+`chatter` once a second. "Done" means that, with the node running,
+`ros2 topic echo /chatter` in a second terminal shows its messages. A matching
+**listener** (subscriber) is the stretch goal. Both work (confirmed
+2026-12-21).
+
+Nobody has done this before. This folder is the first attempt.
+
+![The Rattle talker and listener running: the talker publishes "Hello, Rattle! N" on /chatter once a second and the Rattle listener prints "I heard: Hello, Rattle! N".](demo.gif)
+
+The GIF above is a real run of the two Rattle nodes (left: talker, right:
+listener). To regenerate it: `python3 -I demo/capture.py` (with ROS sourced and
+both binaries built) records their timestamped output, then
+`python3 -I demo/render.py` draws `demo.gif`.
+
+## How it is built
+
+Rattle has no `#[link]`, no C macros, and a narrow set of FFI types, so a ROS
+node cannot talk to rcl directly. The work is split the same way for each node:
+
+- **`talker/shim.c`** — a thin C shim over the ROS 2 C client library (rcl).
+  Three flat functions: `ros_talker_create`, `ros_talker_publish`,
+  `ros_talker_destroy`. Every ROS struct stays on the C side, behind one
+  opaque `void *` handle. **`listener/shim.c`** is the mirror:
+  `ros_listener_create`, `ros_listener_take` (wait on a wait set, then
+  `rcl_take`), `ros_listener_destroy`.
+- **`talker/src/main.rt`** — the Rattle program. It declares those functions
+  in an `unsafe extern "C"` block and holds `main` and the publish loop (one
+  message a second, built with `format!`, sent as a byte slice).
+  **`listener/src/main.rt`** holds the receive loop (print each message).
+- **`talker/BUILD.bazel`** — a `rattle_binary` with `cc_deps = [":shim"]` and
+  `proved = False` (an unproved build). Bazel links the shim, the ROS
+  libraries and libc into an image and joins the Rattle program to it, the
+  same mechanism as `rattle/rattle/tests/ffi/called`. The shim itself is
+  compiled in a **genrule** (into a static archive handed to `cc_import`),
+  because Bazel's normal `cc_*` compile actions reject the absolute
+  `/opt/ros/...` include paths as "outside the execution root".
+
+This is an **unproved** build: it proves nothing, and `main` is
+`#[unconfined]` (it prints and calls foreign code).
+
+## Prerequisites
+
+- The Rattle compiler, already built at `../rattle/rattle/build/rattle`.
+- Bazel 9.3.1 (bazelisk is on `PATH` as set up for `tutorial/examples`).
+- **ROS 2 Lyrical Luth**, the distribution for Ubuntu 26.04, installed under
+  `/opt/ros/lyrical` (see "Installing ROS 2" below). `ros-lyrical-ros-base`
+  is enough: it brings rcl, a default middleware (rmw) and `std_msgs`.
+
+## Build
+
+From this `ros/` folder:
+
+```sh
+bazel build //talker:talker //listener:listener
+```
+
+The built programs are at `bazel-bin/talker/talker` and
+`bazel-bin/listener/listener`.
+
+## Run
+
+The ROS environment must be sourced in **both** terminals. The shim finds its
+directly-linked libraries by rpath, but ROS loads the middleware (rmw) and the
+message type support by `dlopen` at run time, and that needs the variables
+`setup.bash` sets (`AMENT_PREFIX_PATH`, `LD_LIBRARY_PATH`, …).
+
+Terminal 1 — the talker:
+
+```sh
+source /opt/ros/lyrical/setup.bash
+./bazel-bin/talker/talker
+```
+
+Terminal 2 — watch the topic:
+
+```sh
+source /opt/ros/lyrical/setup.bash
+ros2 topic echo /chatter
+```
+
+Expected: `data: Hello, Rattle! 0`, then `1`, `2`, … one a second. Confirmed
+working on 2026-12-21 (see `../Memory/ros-talker.md` for the exact output).
+
+The talker runs until Ctrl-C, as a normal ROS 2 talker does. To make it
+publish a fixed number of messages and then shut ROS down cleanly and return,
+set `LIMIT` in `talker/src/main.rt` to that number and rebuild.
+
+### A note on the stack
+
+`talker/BUILD.bazel` sets `foreign_stack = "2097152"` (2 MiB). Foreign code
+(rcl and the DDS middleware) runs on the caller's stack, and for `main` that
+room is carved from `ulimit -s` (8 MiB by default). The first version used
+8 MiB, which left no room for Rattle's own frames, so the program trapped
+(SIGTRAP) before `main`. 2 MiB runs fine at the default `ulimit -s`; if a
+deeper ROS call ever faults at the stack guard, raise `foreign_stack` **and**
+`ulimit -s` together.
+
+## The listener
+
+The listener subscribes to `chatter` and prints what it receives. To see the
+two Rattle nodes talk to each other, run the talker in one terminal (as above)
+and the listener in another:
+
+```sh
+source /opt/ros/lyrical/setup.bash
+./bazel-bin/listener/listener
+```
+
+Expected, once the talker is running: `I heard: Hello, Rattle! 1`, then `2`,
+`3`, … Because it speaks ordinary `std_msgs/msg/String` on `chatter`, it should
+interoperate with any other ROS 2 talker (e.g. `ros2 topic pub /chatter
+std_msgs/msg/String ...`), though only the Rattle-talker ↔ Rattle-listener pair
+was tested here. Like the talker, it runs until Ctrl-C; set its own `LIMIT` to
+stop after N messages.
+
+## The first message, discovery and QoS
+
+In the GIF the listener's first line is `Hello, Rattle! 1`, not `0`. Message 0
+is published ~30 ms after start, before the publisher and subscriber have
+finished DDS **discovery** (the matching handshake), and the default QoS
+durability is **VOLATILE** — the publisher keeps nothing for a reader that
+matches later — so message 0 is gone. This is not Rattle-specific: a stock
+`ros2 topic echo` started at the same time misses it too.
+
+The stock `demo_nodes_cpp` talker/listener do **not** drop their first message
+— but only because that talker publishes on a 1-second timer, so its first
+publish lands at t≈1 s, after discovery has completed:
+
+![The stock demo_nodes_cpp talker and listener: the listener hears Hello World 1, 2, 3 with nothing dropped, because the talker's first publish is delayed ~1 s by its timer.](demo-stock.gif)
+
+So the fix, if you want message 0 delivered, is any of: publish the first
+message on a short delay / after a subscriber appears
+(`rcl_publisher_get_subscription_count`); or use **TRANSIENT_LOCAL** durability
+so late-matching subscribers still get the last sample. This node keeps the
+faithful minimal behaviour (immediate publish, default QoS) instead. The stock
+GIF is reproducible the same way as the Rattle one, with
+`demo/capture_stock.py` and `demo/render_stock.py`.
+
+## Installing ROS 2
+
+Lyrical Luth ships Tier-1 debs for Ubuntu 26.04 (Resolute Raccoon). The
+current method uses the `ros2-apt-source` helper package, which installs the
+ROS apt key and sources. The `resolute` build is the one for 26.04. These
+steps need `sudo`:
+
+```sh
+# The Universe repository must be enabled (it already is on this machine).
+# The ros2-apt-source .deb (version 1.3.0, resolute) was downloaded to:
+#   /tmp/.../scratchpad/ros-aptsrc/ros2-apt-source.deb
+# (from github.com/ros-infrastructure/ros-apt-source/releases/tag/1.3.0)
+sudo dpkg -i ros2-apt-source.deb
+sudo apt update
+sudo apt install -y ros-lyrical-ros-base
+```
+
+`ros-base` includes the `ros2` command-line tools, so `ros2 topic echo`
+works without any extra package. To re-create the .deb if the scratch copy is
+gone, download `ros2-apt-source_1.3.0.resolute_all.deb` from the release above.
+
+## Status
+
+See `../Memory/ros-talker.md` for the full record of what was found, what ran
+and what did not.

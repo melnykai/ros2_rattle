@@ -1,0 +1,21 @@
+"""A minimal ROS 2 talker node written in Rattle.
+
+The Rattle program holds `main` and the publish loop; a thin C shim
+(`talker/shim.c`) wraps the ROS 2 C client library (rcl). Bazel links the
+shim, the ROS libraries and libc into an image and joins the Rattle program
+to it, exactly as `rattle/rattle/tests/ffi/called` does for a C library.
+"""
+
+module(name = "rattle_ros")
+
+bazel_dep(name = "rattle")
+
+# For the C shim's cc_library. Same version as Rattle's own MODULE.bazel.
+bazel_dep(name = "rules_cc", version = "0.2.18")
+
+# `path` is the `rattle/` folder inside the clone of the Rattle repository,
+# which sits next to this `ros/` folder at the project root.
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",
+)
