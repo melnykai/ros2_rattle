@@ -71,23 +71,27 @@ The built programs are at `bazel-bin/talker/talker`,
 CI runs on a **self-hosted runner**, because the build needs the prebuilt
 Rattle compiler and a full ROS 2 install — neither is reproducible on a stock
 GitHub-hosted runner. The [`build`](.github/workflows/build.yml) workflow builds
-all four nodes on every push to `main` (and on manual dispatch). It is
-deliberately **push-only**: there is no `pull_request` trigger, and the repo
+all four nodes on every push to `main` (and on manual dispatch), then
+**smoke-runs the talker**: it starts the node and confirms a `String` actually
+lands on `/chatter` (pinned to its own `ROS_DOMAIN_ID`, localhost-only, so it
+cannot disturb other ROS traffic on the machine). It is deliberately
+**push-only**: there is no `pull_request` trigger, and the repo
 requires approval for all external contributors, so no fork can run code on the
 runner's machine. See [Self-hosted CI](#self-hosted-ci) for how the runner is
 set up.
 
 The build is **unproved** (`proved = False`) — it compiles and links, it proves
-nothing. CI checks the build only; the run column below was verified by hand
-(running ROS nodes is time- and network-dependent and is not part of CI). Last
+nothing. CI builds all four nodes and smoke-runs the talker; the listener and
+the two `cpp_*` nodes were additionally verified by hand (the multi-node
+and interop runs are time- and network-dependent and stay out of CI). Last
 manual run verification **2026-12-21**:
 
-| Target | CI build | Manual run |
+| Target | CI build | Run |
 | --- | --- | --- |
-| `//talker:talker` | ✅ | ✅ `ros2 topic echo /chatter` |
-| `//listener:listener` | ✅ | ✅ heard the talker |
-| `//cpp_talker:cpp_talker` | ✅ | ✅ incl. against the stock C++ listener |
-| `//cpp_listener:cpp_listener` | ✅ | ✅ incl. against the stock C++ talker |
+| `//talker:talker` | ✅ | ✅ CI: publishes to `/chatter` |
+| `//listener:listener` | ✅ | ✅ by hand: heard the talker |
+| `//cpp_talker:cpp_talker` | ✅ | ✅ by hand: against the stock C++ listener |
+| `//cpp_listener:cpp_listener` | ✅ | ✅ by hand: against the stock C++ talker |
 
 Toolchain: Rattle compiler at `../rattle/rattle/build/rattle`, Bazel 9.3.1,
 ROS 2 Lyrical Luth on Ubuntu 26.04 (`x86_64`).

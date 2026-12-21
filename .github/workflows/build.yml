@@ -51,3 +51,25 @@ jobs:
                    cpp_talker/cpp_talker cpp_listener/cpp_listener; do
             test -x "bazel-bin/$b" && echo "ok: $b" || { echo "missing: $b"; exit 1; }
           done
+
+      - name: Smoke-run the talker on an isolated domain
+        # Prove the node actually runs under ROS, not just that it links: start
+        # the talker and confirm a std_msgs String lands on /chatter. Pinned to
+        # its own ROS_DOMAIN_ID and localhost-only so it can't see or disturb
+        # any other ROS traffic on the runner's machine.
+        run: |
+          export PATH="$HOME/.local/bin:/usr/bin:/bin"
+          source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
+          export ROS_DOMAIN_ID=42 ROS_LOCALHOST_ONLY=1
+          ./bazel-bin/talker/talker > talker.out 2>&1 &
+          TPID=$!
+          trap 'kill $TPID 2>/dev/null' EXIT
+          # --once exits after the first message; || true so our own check
+          # (not set -e) decides the outcome if nothing arrives in time.
+          msg=$(timeout 20 ros2 topic echo --once /chatter 2>/dev/null || true)
+          kill $TPID 2>/dev/null; wait $TPID 2>/dev/null; trap - EXIT
+          echo "talker published:"; head -3 talker.out | sed 's/^/  /'
+          echo "received on /chatter: ${msg%%$'\n'*}"
+          echo "$msg" | grep -q "Hello, Rattle!" \
+            || { echo "::error::no String message received on /chatter"; exit 1; }
+          echo "smoke test passed"
