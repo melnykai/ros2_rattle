@@ -1,0 +1,63 @@
+//! A minimal ROS 2 service client, in Rattle.
+//!
+//! It calls `example_interfaces/srv/AddTwoInts` on `add_two_ints`: it waits for
+//! a server, then sends a few (a, b) pairs and prints each returned sum. The
+//! ROS work is in the C shim (`add_client/shim.c`); this file holds `main`,
+//! picks the operands, and prints the results. Unproved build, `#[unconfined]`
+//! `main`.
+//!
+//! Works against the Rattle server (add_server) or the stock one:
+//!   ros2 run demo_nodes_cpp add_two_ints_server
+
+use std::ffi::c_void;
+
+unsafe extern "C" {
+    // Starts ROS and returns an opaque handle, or a null pointer on failure.
+    fn ros_add_client_create() -> *mut c_void;
+
+    // Waits up to `timeout_ms` for a server. Returns 1 if available, 0 on
+    // timeout, -1 on error.
+    fn ros_add_client_wait_for_service(handle: *mut c_void, timeout_ms: u64) -> i64;
+
+    // Sends a + b and blocks for the reply. Returns 1 on success (sum readable
+    // below), 0 on timeout, -1 on error.
+    fn ros_add_client_call(handle: *mut c_void, a: i64, b: i64, timeout_ms: u64) -> i64;
+
+    // The sum from the last successful call.
+    fn ros_add_client_last_sum(handle: *mut c_void) -> i64;
+
+    // Shuts ROS down and frees the handle.
+    fn ros_add_client_destroy(handle: *mut c_void);
+}
+
+#[unconfined]
+fn main() -> u8 {
+    let handle = unsafe { ros_add_client_create() };
+    if handle.is_null() {
+        println!("rattle_add_client: could not start ROS 2");
+        return 1;
+    }
+
+    if unsafe { ros_add_client_wait_for_service(handle, 5000) } != 1 {
+        println!("rattle_add_client: no add_two_ints server within 5 s");
+        unsafe { ros_add_client_destroy(handle) };
+        return 1;
+    }
+
+    // A few requests to send, chosen in Rattle.
+    let pairs: [(i64, i64); 3] = [(2, 3), (10, 20), (-4, 9)];
+    let mut status: u8 = 0;
+    for (a, b) in pairs {
+        let got = unsafe { ros_add_client_call(handle, a, b, 5000) };
+        if got != 1 {
+            println!("rattle_add_client: call for {a} + {b} failed");
+            status = 1;
+            break;
+        }
+        let sum = unsafe { ros_add_client_last_sum(handle) };
+        println!("{a} + {b} = {sum}");
+    }
+
+    unsafe { ros_add_client_destroy(handle) };
+    status
+}

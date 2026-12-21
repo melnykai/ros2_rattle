@@ -35,20 +35,22 @@ jobs:
           ln -sfn "$RATTLE_DIR" ../rattle/rattle
           test -x ../rattle/rattle/build/rattle || { echo "rattle compiler not found via RATTLE_DIR"; exit 1; }
 
-      - name: Build all four nodes
+      - name: Build all nodes
         run: |
           export PATH="$HOME/.local/bin:/usr/bin:/bin"
           source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
           bazel build \
             //talker:talker //listener:listener \
             //cpp_talker:cpp_talker //cpp_listener:cpp_listener \
+            //add_server:add_server //add_client:add_client \
             --disk_cache="$HOME/.cache/bazel-ci-ros2rattle" \
             --jobs=4
 
       - name: Confirm the binaries exist
         run: |
           for b in talker/talker listener/listener \
-                   cpp_talker/cpp_talker cpp_listener/cpp_listener; do
+                   cpp_talker/cpp_talker cpp_listener/cpp_listener \
+                   add_server/add_server add_client/add_client; do
             test -x "bazel-bin/$b" && echo "ok: $b" || { echo "missing: $b"; exit 1; }
           done
 
@@ -115,5 +117,30 @@ jobs:
             echo "cpp round-trip smoke test passed"
           else
             echo "::error::cpp_listener never received a message from cpp_talker"
+            exit 1
+          fi
+
+      - name: Smoke-run the AddTwoInts service (server + client)
+        # Request/reply: start the Rattle service server, run the Rattle client
+        # (which sends three sums and exits), and confirm it got the right
+        # answer back. Its own ROS_DOMAIN_ID, localhost-only.
+        run: |
+          set +e
+          export PATH="$HOME/.local/bin:/usr/bin:/bin"
+          source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
+          export ROS_DOMAIN_ID=44 ROS_LOCALHOST_ONLY=1
+          ./bazel-bin/add_server/add_server > add_server.out 2>&1 &
+          SPID=$!
+          sleep 1
+          timeout 15 ./bazel-bin/add_client/add_client > add_client.out 2>&1
+          rc=$?
+          kill "$SPID" 2>/dev/null
+          wait "$SPID" 2>/dev/null
+          echo "--- add_server stdout ---"; cat add_server.out
+          echo "--- add_client stdout (rc=$rc) ---"; cat add_client.out
+          if grep -q "2 + 3 = 5" add_client.out; then
+            echo "service smoke test passed"
+          else
+            echo "::error::add_client did not get the expected sum from add_server"
             exit 1
           fi

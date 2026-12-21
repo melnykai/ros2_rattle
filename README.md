@@ -57,12 +57,14 @@ From this `ros/` folder:
 
 ```sh
 bazel build //talker:talker //listener:listener \
-            //cpp_talker:cpp_talker //cpp_listener:cpp_listener
+            //cpp_talker:cpp_talker //cpp_listener:cpp_listener \
+            //add_server:add_server //add_client:add_client
 ```
 
 The built programs are at `bazel-bin/talker/talker`,
-`bazel-bin/listener/listener`, and the `cpp_*` ports under `bazel-bin/cpp_*/`
-(see "A Rattle port of the C++ demo" below).
+`bazel-bin/listener/listener`, the `cpp_*` ports under `bazel-bin/cpp_*/` (see
+"A Rattle port of the C++ demo" below), and the service pair under
+`bazel-bin/add_server/` and `bazel-bin/add_client/` (see "A service" below).
 
 ## Build status
 
@@ -71,22 +73,22 @@ The built programs are at `bazel-bin/talker/talker`,
 CI runs on a **self-hosted runner**, because the build needs the prebuilt
 Rattle compiler and a full ROS 2 install — neither is reproducible on a stock
 GitHub-hosted runner. The [`build`](.github/workflows/build.yml) workflow builds
-all four nodes on every push to `main` (and on manual dispatch), then
-**smoke-runs two round-trips** — the `std_msgs` talker → listener and the
-`cpp_*` port talker → listener — starting both nodes and confirming the
-listener actually receives a message the talker published (each pinned to its
-own `ROS_DOMAIN_ID`, localhost-only, so they cannot disturb each other or other
-ROS traffic on the machine). It is deliberately **push-only**: there is no `pull_request` trigger, and the repo
+all six nodes on every push to `main` (and on manual dispatch), then
+**smoke-runs three exchanges** — the `std_msgs` talker → listener, the `cpp_*`
+port talker → listener, and the `AddTwoInts` service server → client — starting
+the nodes and confirming the far end actually receives what the near end sent
+(each pinned to its own `ROS_DOMAIN_ID`, localhost-only, so they cannot disturb
+each other or other ROS traffic on the machine). It is deliberately
+**push-only**: there is no `pull_request` trigger, and the repo
 requires approval for all external contributors, so no fork can run code on the
 runner's machine. See [Self-hosted CI](#self-hosted-ci) for how the runner is
 set up.
 
 The build is **unproved** (`proved = False`) — it compiles and links, it proves
-nothing. CI builds all four nodes and smoke-runs **two** round-trips — the
-`std_msgs` talker → listener and the `cpp_*` port talker → listener — each on
-its own ROS domain. Interop against the *stock* C++ nodes was additionally
+nothing. CI builds all six nodes and smoke-runs the three exchanges above, each
+on its own ROS domain. Interop against the *stock* C++ nodes was additionally
 verified by hand (it depends on separately launched external nodes and stays
-out of CI). Last manual interop verification **2026-12-21**:
+out of CI). Last manual interop verification **2026-12-22**:
 
 | Target | CI build | Run |
 | --- | --- | --- |
@@ -94,6 +96,8 @@ out of CI). Last manual interop verification **2026-12-21**:
 | `//listener:listener` | ✅ | ✅ CI: talker → listener round-trip |
 | `//cpp_talker:cpp_talker` | ✅ | ✅ CI round-trip; by hand vs stock C++ listener |
 | `//cpp_listener:cpp_listener` | ✅ | ✅ CI round-trip; by hand vs stock C++ talker |
+| `//add_server:add_server` | ✅ | ✅ CI service; by hand vs stock C++ client |
+| `//add_client:add_client` | ✅ | ✅ CI service; by hand vs stock C++ server |
 
 Toolchain: Rattle compiler at `../rattle/rattle/build/rattle`, Bazel 9.3.1,
 ROS 2 Lyrical Luth on Ubuntu 26.04 (`x86_64`).
@@ -218,6 +222,42 @@ and it delivers `Hello World: 1`. GIFs reproducible with `demo/capture_cpp.py`
 + `demo/render_cpp.py` (Rattle port) and `demo/capture_stock.py` +
 `demo/render_cpp_stock.py` (the stock C++ counterpart).
 
+## A service: AddTwoInts (request/reply)
+
+Beyond topics, ROS 2's other everyday pattern is the **service** — a
+request/reply call. `add_server` and `add_client` implement
+`example_interfaces/srv/AddTwoInts` on the service name `add_two_ints`: the
+client sends two integers, the server adds them and replies with the sum.
+
+![The Rattle AddTwoInts service: add_client sends (2,3), (10,20), (-4,9) and prints 5, 30, 5; add_server prints each "add: a + b = sum".](demo-service.gif)
+
+Same shape as the talker: the C shim (`add_server/shim.c`,
+`add_client/shim.c`) wraps rcl's service and client APIs behind opaque handles
+and plain-scalar functions, and the Rattle program holds the loop. The point of
+the exercise is that the **server does the addition in Rattle** — the shim hands
+it the two operands, Rattle computes `a.wrapping_add(b)` (wrapping to match the
+C service's `int64` overflow rather than trapping), and only then does the shim
+send the reply. The client is synchronous: one call sends a request and blocks
+for its response.
+
+Run them in two terminals (ROS sourced in both):
+
+```sh
+./bazel-bin/add_server/add_server     # prints: rattle_add_server: ready on /add_two_ints
+./bazel-bin/add_client/add_client     # prints: 2 + 3 = 5 / 10 + 20 = 30 / -4 + 9 = 5
+```
+
+Both are wire-compatible with the stock nodes, verified both directions:
+`add_client` against `ros2 run demo_nodes_cpp add_two_ints_server`, and
+`add_server` against `ros2 run demo_nodes_cpp add_two_ints_client`. You can also
+call the Rattle server by hand:
+
+```sh
+ros2 service call /add_two_ints example_interfaces/srv/AddTwoInts "{a: 2, b: 3}"
+```
+
+GIF reproducible with `demo/capture_service.py` + `demo/render_service.py`.
+
 ## Installing ROS 2
 
 Lyrical Luth ships Tier-1 debs for Ubuntu 26.04 (Resolute Raccoon). The
@@ -269,11 +309,12 @@ contributors, and the default workflow token is read-only.
 
 ## Status
 
-The talker, the listener, and the timer-less `cpp_*` port of `demo_nodes_cpp`
-all build and run on ROS 2 Lyrical (Ubuntu 26.04), verified with `ros2 topic
-echo` and by running the nodes together (and against the stock C++ nodes). It
-is an **unproved** build — it proves nothing. Not covered here: QoS and
-parameter tuning, and a by-hand (non-Bazel) link.
+Two ROS 2 patterns in Rattle: **topics** (the talker and listener, plus the
+timer-less `cpp_*` port of `demo_nodes_cpp`) and a **service** (the `AddTwoInts`
+`add_server`/`add_client`). All build and run on ROS 2 Lyrical (Ubuntu 26.04),
+verified by running the nodes together and against the stock C++ nodes. It is
+an **unproved** build — it proves nothing. Not covered here: QoS and parameter
+tuning, actions, and a by-hand (non-Bazel) link.
 
 ## License
 

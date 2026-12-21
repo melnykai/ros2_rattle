@@ -1,0 +1,82 @@
+//! A minimal ROS 2 service server, in Rattle.
+//!
+//! It offers `example_interfaces/srv/AddTwoInts` on the service name
+//! `add_two_ints`: for each request it adds the two integers and replies with
+//! the sum. The ROS work is in the C shim (`add_server/shim.c`); this file
+//! holds `main` and the serve loop, and — the point of the exercise — does the
+//! addition itself. Like the talker and listener, it is an unproved build and
+//! `main` is `#[unconfined]`.
+//!
+//! Verify against the stock client:
+//!   ros2 run demo_nodes_cpp add_two_ints_client
+//! or call it by hand:
+//!   ros2 service call /add_two_ints example_interfaces/srv/AddTwoInts "{a: 2, b: 3}"
+
+use std::ffi::c_void;
+
+unsafe extern "C" {
+    // Starts ROS and returns an opaque handle, or a null pointer on failure.
+    fn ros_add_server_create() -> *mut c_void;
+
+    // Waits up to `timeout_ms` for a request. Returns 1 if one was taken (its
+    // operands are then readable below), 0 if nothing arrived this round, -1
+    // on a fatal wait error.
+    fn ros_add_server_take(handle: *mut c_void, timeout_ms: u64) -> i64;
+
+    // The operands of the request last taken.
+    fn ros_add_server_request_a(handle: *mut c_void) -> i64;
+    fn ros_add_server_request_b(handle: *mut c_void) -> i64;
+
+    // Replies to the request last taken. Returns 0 on success, -1 on error.
+    fn ros_add_server_respond(handle: *mut c_void, sum: i64) -> i64;
+
+    // Shuts ROS down and frees the handle.
+    fn ros_add_server_destroy(handle: *mut c_void);
+}
+
+/// How many requests to serve before shutting down cleanly and returning.
+/// 0 means run forever and stop with Ctrl-C, as a normal ROS 2 server does.
+const LIMIT: u64 = 0;
+
+#[unconfined]
+fn main() -> u8 {
+    let handle = unsafe { ros_add_server_create() };
+    if handle.is_null() {
+        println!("rattle_add_server: could not start ROS 2");
+        return 1;
+    }
+    println!("rattle_add_server: ready on /add_two_ints");
+
+    let mut served: u64 = 0;
+    loop {
+        let got = unsafe { ros_add_server_take(handle, 1000) };
+        if got == -1 {
+            println!("rattle_add_server: wait failed, stopping");
+            break;
+        }
+        if got == 0 {
+            // No request this round; keep waiting.
+            continue;
+        }
+
+        let a = unsafe { ros_add_server_request_a(handle) };
+        let b = unsafe { ros_add_server_request_b(handle) };
+        // The node's logic, in Rattle: wrapping_add matches the C service's
+        // int64 overflow behaviour instead of trapping.
+        let sum = a.wrapping_add(b);
+
+        if unsafe { ros_add_server_respond(handle, sum) } != 0 {
+            println!("rattle_add_server: respond failed");
+            break;
+        }
+        println!("add: {a} + {b} = {sum}");
+
+        served += 1;
+        if LIMIT != 0 && served >= LIMIT {
+            break;
+        }
+    }
+
+    unsafe { ros_add_server_destroy(handle) };
+    0
+}

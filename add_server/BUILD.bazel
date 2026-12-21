@@ -1,0 +1,68 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("@rules_cc//cc:cc_import.bzl", "cc_import")
+
+# A ROS 2 service server in Rattle (example_interfaces/srv/AddTwoInts on
+# "add_two_ints"), built with the same genrule-compiled-shim approach as the
+# talker. The include set and libraries use example_interfaces for the service
+# type; the service and client APIs themselves live in rcl.
+ROS = "/opt/ros/lyrical"
+
+_INCLUDE_PACKAGES = [
+    "builtin_interfaces",
+    "example_interfaces",
+    "rcl",
+    "rcl_yaml_param_parser",
+    "rcutils",
+    "rmw",
+    "rosidl_dynamic_typesupport",
+    "rosidl_runtime_c",
+    "rosidl_typesupport_interface",
+    "service_msgs",
+    "type_description_interfaces",
+]
+
+genrule(
+    name = "shim_archive",
+    srcs = ["shim.c"],
+    outs = ["libshim.a"],
+    # Compile to $@.o, a name unique to this target, not a fixed "shim.o":
+    # .bazelrc sets --spawn_strategy=local (so the genrule can read /opt/ros),
+    # which runs genrules unsandboxed in a shared exec root. A fixed name would
+    # let the packages' shim genrules clobber one another under --jobs>1.
+    cmd = "cc -c -fPIC -o $@.o $(location shim.c) " +
+          " ".join([
+              "-isystem " + ROS + "/include/" + package
+              for package in _INCLUDE_PACKAGES
+          ]) +
+          " && ar rcs $@ $@.o",
+)
+
+cc_import(
+    name = "shim_import",
+    static_library = ":libshim.a",
+)
+
+cc_library(
+    name = "shim",
+    deps = [":shim_import"],
+    linkopts = [
+        "-L" + ROS + "/lib",
+        "-Wl,-rpath," + ROS + "/lib",
+        "-lrcl",
+        "-lrmw",
+        "-lrcutils",
+        "-lrosidl_runtime_c",
+        "-lrosidl_typesupport_c",
+        "-lexample_interfaces__rosidl_typesupport_c",
+        "-lexample_interfaces__rosidl_generator_c",
+    ],
+)
+
+rattle_binary(
+    name = "add_server",
+    cc_deps = [":shim"],
+    foreign_stack = "2097152",
+    proved = False,
+    deps = ["@rattle//library/std"],
+)
