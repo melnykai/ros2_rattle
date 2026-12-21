@@ -205,5 +205,14 @@ gone, download `ros2-apt-source_1.3.0.resolute_all.deb` from the release above.
 
 ## Status
 
-See `../Memory/ros-talker.md` for the full record of what was found, what ran
-and what did not.
+The talker, the listener, and the timer-less `cpp_*` port of `demo_nodes_cpp`
+all build and run on ROS 2 Lyrical (Ubuntu 26.04), verified with `ros2 topic
+echo` and by running the nodes together (and against the stock C++ nodes). It
+is an **unproved** build — it proves nothing. Not covered here: QoS and
+parameter tuning, and a by-hand (non-Bazel) link.
+
+## License
+
+Licensed under the Apache License, Version 2.0 — see [LICENSE](LICENSE).
+Copyright 2026 Artem Melnyk. This is an independent, unofficial project; Rattle
+and ROS 2 are the work of their respective authors.
