@@ -64,6 +64,28 @@ The built programs are at `bazel-bin/talker/talker`,
 `bazel-bin/listener/listener`, and the `cpp_*` ports under `bazel-bin/cpp_*/`
 (see "A Rattle port of the C++ demo" below).
 
+## Build status
+
+![build: verified locally](https://img.shields.io/badge/build-verified%20locally-brightgreen.svg)
+![CI: none](https://img.shields.io/badge/CI-none-lightgrey.svg)
+
+There is **no continuous integration**: the build needs the prebuilt Rattle
+compiler and a full ROS 2 install, neither of which is reproducible on a stock
+GitHub Actions runner, so the badge above reflects a manual build, not a hosted
+pipeline. Last verified **2026-12-21** on this toolchain:
+
+| Target | Build | Run |
+| --- | --- | --- |
+| `//talker:talker` | ✅ | ✅ `ros2 topic echo /chatter` |
+| `//listener:listener` | ✅ | ✅ heard the talker |
+| `//cpp_talker:cpp_talker` | ✅ | ✅ incl. against the stock C++ listener |
+| `//cpp_listener:cpp_listener` | ✅ | ✅ incl. against the stock C++ talker |
+
+Toolchain: Rattle compiler at `../rattle/rattle/build/rattle`, Bazel 9.3.1,
+ROS 2 Lyrical Luth on Ubuntu 26.04 (`x86_64`). Unproved build (`proved =
+False`) — it proves nothing. To reproduce, run the `bazel build` above, then
+the steps under "Run".
+
 ## Run
 
 The ROS environment must be sourced in **both** terminals. The shim finds its
