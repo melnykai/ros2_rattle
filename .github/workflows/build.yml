@@ -87,3 +87,33 @@ jobs:
             echo "::error::listener never received a message from the talker"
             exit 1
           fi
+
+      - name: Smoke-run the cpp_talker -> cpp_listener round-trip
+        # Same round-trip for the demo_nodes_cpp port (example_interfaces/String,
+        # "Hello World: N"). A different ROS_DOMAIN_ID from the step above so the
+        # two never share the /chatter topic with mismatched message types.
+        run: |
+          set +e
+          export PATH="$HOME/.local/bin:/usr/bin:/bin"
+          source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
+          export ROS_DOMAIN_ID=43 ROS_LOCALHOST_ONLY=1
+          ./bazel-bin/cpp_listener/cpp_listener > cpp_listener.out 2>&1 &
+          LPID=$!
+          ./bazel-bin/cpp_talker/cpp_talker > cpp_talker.out 2>&1 &
+          TPID=$!
+          ok=0
+          for i in $(seq 1 25); do
+            if grep -q "I heard: \[Hello World:" cpp_listener.out 2>/dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          kill "$TPID" "$LPID" 2>/dev/null
+          wait 2>/dev/null
+          echo "--- cpp_talker stdout (first 3) ---"; head -3 cpp_talker.out
+          echo "--- cpp_listener stdout (first 3) ---"; head -3 cpp_listener.out
+          echo "--- waited ${i}s, ok=$ok ---"
+          if [ "$ok" -eq 1 ]; then
+            echo "cpp round-trip smoke test passed"
+          else
+            echo "::error::cpp_listener never received a message from cpp_talker"
+            exit 1
+          fi

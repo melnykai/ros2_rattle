@@ -72,26 +72,28 @@ CI runs on a **self-hosted runner**, because the build needs the prebuilt
 Rattle compiler and a full ROS 2 install — neither is reproducible on a stock
 GitHub-hosted runner. The [`build`](.github/workflows/build.yml) workflow builds
 all four nodes on every push to `main` (and on manual dispatch), then
-**smoke-runs the talker → listener round-trip**: it starts both Rattle nodes
-and confirms the listener actually receives a message the talker published
-(pinned to its own `ROS_DOMAIN_ID`, localhost-only, so it cannot disturb other
+**smoke-runs two round-trips** — the `std_msgs` talker → listener and the
+`cpp_*` port talker → listener — starting both nodes and confirming the
+listener actually receives a message the talker published (each pinned to its
+own `ROS_DOMAIN_ID`, localhost-only, so they cannot disturb each other or other
 ROS traffic on the machine). It is deliberately **push-only**: there is no `pull_request` trigger, and the repo
 requires approval for all external contributors, so no fork can run code on the
 runner's machine. See [Self-hosted CI](#self-hosted-ci) for how the runner is
 set up.
 
 The build is **unproved** (`proved = False`) — it compiles and links, it proves
-nothing. CI builds all four nodes and smoke-runs the talker → listener
-round-trip; the two `cpp_*` interop runs were additionally verified by hand
-(interop against the stock C++ nodes is time- and network-dependent and stays
-out of CI). Last manual run verification **2026-12-21**:
+nothing. CI builds all four nodes and smoke-runs **two** round-trips — the
+`std_msgs` talker → listener and the `cpp_*` port talker → listener — each on
+its own ROS domain. Interop against the *stock* C++ nodes was additionally
+verified by hand (it depends on separately launched external nodes and stays
+out of CI). Last manual interop verification **2026-12-21**:
 
 | Target | CI build | Run |
 | --- | --- | --- |
-| `//talker:talker` | ✅ | ✅ CI: publishes to `/chatter` |
-| `//listener:listener` | ✅ | ✅ CI: hears the talker |
-| `//cpp_talker:cpp_talker` | ✅ | ✅ by hand: against the stock C++ listener |
-| `//cpp_listener:cpp_listener` | ✅ | ✅ by hand: against the stock C++ talker |
+| `//talker:talker` | ✅ | ✅ CI: talker → listener round-trip |
+| `//listener:listener` | ✅ | ✅ CI: talker → listener round-trip |
+| `//cpp_talker:cpp_talker` | ✅ | ✅ CI round-trip; by hand vs stock C++ listener |
+| `//cpp_listener:cpp_listener` | ✅ | ✅ CI round-trip; by hand vs stock C++ talker |
 
 Toolchain: Rattle compiler at `../rattle/rattle/build/rattle`, Bazel 9.3.1,
 ROS 2 Lyrical Luth on Ubuntu 26.04 (`x86_64`).
