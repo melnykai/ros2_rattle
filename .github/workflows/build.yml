@@ -58,18 +58,26 @@ jobs:
         # its own ROS_DOMAIN_ID and localhost-only so it can't see or disturb
         # any other ROS traffic on the runner's machine.
         run: |
+          # set +e: the default CI shell is `bash -e`, under which a kill of an
+          # already-exited talker (or a non-zero echo) would abort the step
+          # before we could report why. Handle outcomes explicitly instead.
+          set +e
           export PATH="$HOME/.local/bin:/usr/bin:/bin"
           source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
           export ROS_DOMAIN_ID=42 ROS_LOCALHOST_ONLY=1
           ./bazel-bin/talker/talker > talker.out 2>&1 &
           TPID=$!
-          trap 'kill $TPID 2>/dev/null' EXIT
-          # --once exits after the first message; || true so our own check
-          # (not set -e) decides the outcome if nothing arrives in time.
-          msg=$(timeout 20 ros2 topic echo --once /chatter 2>/dev/null || true)
-          kill $TPID 2>/dev/null; wait $TPID 2>/dev/null; trap - EXIT
-          echo "talker published:"; head -3 talker.out | sed 's/^/  /'
-          echo "received on /chatter: ${msg%%$'\n'*}"
-          echo "$msg" | grep -q "Hello, Rattle!" \
-            || { echo "::error::no String message received on /chatter"; exit 1; }
-          echo "smoke test passed"
+          # --once exits after the first message; timeout bounds the wait.
+          msg=$(timeout 20 ros2 topic echo --once /chatter 2>echo.err)
+          rc=$?
+          kill "$TPID" 2>/dev/null
+          wait "$TPID" 2>/dev/null
+          echo "--- talker stdout (first 3) ---"; head -3 talker.out
+          echo "--- ros2 echo stderr ---"; cat echo.err
+          echo "--- ros2 echo rc=$rc, message: ---"; printf '%s\n' "$msg"
+          if printf '%s' "$msg" | grep -q "Hello, Rattle!"; then
+            echo "smoke test passed"
+          else
+            echo "::error::no String message received on /chatter"
+            exit 1
+          fi
