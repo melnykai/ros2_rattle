@@ -1,0 +1,63 @@
+//! A Rattle port of the `demo_nodes_cpp` talker, without the timer.
+//!
+//! Same topic (`chatter`), message type (`example_interfaces/msg/String`) and
+//! text (`Hello World: N`, counting from 1) as the stock C++ talker, so it is a
+//! drop-in for it. The difference: the C++ node publishes on a 1-second wall
+//! timer, this one runs a plain loop and publishes the first message
+//! immediately. With the default VOLATILE QoS that first message is dropped,
+//! because the publisher has not yet matched a subscriber when it is sent.
+
+use std::ffi::{c_int, c_void};
+use std::thread;
+use std::time::Duration;
+
+unsafe extern "C" {
+    fn ros_talker_create() -> *mut c_void;
+    fn ros_talker_subscription_count(handle: *mut c_void) -> i64;
+    fn ros_talker_publish(handle: *mut c_void, text: &[u8]) -> c_int;
+    fn ros_talker_destroy(handle: *mut c_void);
+}
+
+/// Publish this many messages then shut down cleanly; 0 means forever.
+const LIMIT: u64 = 0;
+
+/// If true, wait until a subscriber is matched before the first publish. That
+/// is, in effect, what the C++ demo's 1-second timer buys, and it keeps the
+/// first message from being dropped. Default false: publish immediately, no
+/// timer -- the faithful "without timer" behaviour.
+const WAIT_FOR_SUBSCRIBER: bool = false;
+
+#[unconfined]
+fn main() -> u8 {
+    let handle = unsafe { ros_talker_create() };
+    if handle.is_null() {
+        println!("talker: could not start ROS 2");
+        return 1;
+    }
+
+    if WAIT_FOR_SUBSCRIBER {
+        while unsafe { ros_talker_subscription_count(handle) } < 1 {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    let mut count: u64 = 1;
+    loop {
+        let message = format!("Hello World: {count}");
+        let status = unsafe { ros_talker_publish(handle, message.as_bytes()) };
+        if status != 0 {
+            println!("talker: publish failed");
+            break;
+        }
+        println!("Publishing: '{message}'");
+        count += 1;
+
+        if LIMIT != 0 && count > LIMIT {
+            break;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+
+    unsafe { ros_talker_destroy(handle) };
+    0
+}

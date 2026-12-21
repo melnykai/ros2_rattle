@@ -54,11 +54,13 @@ This is an **unproved** build: it proves nothing, and `main` is
 From this `ros/` folder:
 
 ```sh
-bazel build //talker:talker //listener:listener
+bazel build //talker:talker //listener:listener \
+            //cpp_talker:cpp_talker //cpp_listener:cpp_listener
 ```
 
-The built programs are at `bazel-bin/talker/talker` and
-`bazel-bin/listener/listener`.
+The built programs are at `bazel-bin/talker/talker`,
+`bazel-bin/listener/listener`, and the `cpp_*` ports under `bazel-bin/cpp_*/`
+(see "A Rattle port of the C++ demo" below).
 
 ## Run
 
@@ -138,6 +140,37 @@ so late-matching subscribers still get the last sample. This node keeps the
 faithful minimal behaviour (immediate publish, default QoS) instead. The stock
 GIF is reproducible the same way as the Rattle one, with
 `demo/capture_stock.py` and `demo/render_stock.py`.
+
+A subtlety worth stating: starting the **subscriber first does not help**.
+Matching only begins when the *publisher* is created, so a publisher that
+publishes immediately drops its first sample even to a subscriber that has been
+up for seconds. Only delaying the first publish (or TRANSIENT_LOCAL) fixes it.
+
+## A Rattle port of the C++ demo (no timer)
+
+To make the comparison exact, `cpp_talker/` and `cpp_listener/` are a Rattle
+re-implementation of the stock `demo_nodes_cpp` talker/listener: same topic
+`chatter`, same message type `example_interfaces/msg/String`, same text
+`Hello World: N` — so they are drop-in replacements and interoperate with the
+C++ nodes in either direction. The one difference is that the C++ talker
+publishes on a 1-second timer, while `cpp_talker` runs a plain loop with **no
+timer** and publishes immediately. The result is the first-message drop:
+
+![The Rattle port of demo_nodes_cpp with no timer: the talker publishes Hello World 1..5, the listener hears 2..5 — message 1 is dropped because it is sent before a subscriber is matched.](demo-cpp.gif)
+
+```sh
+source /opt/ros/lyrical/setup.bash
+./bazel-bin/cpp_talker/cpp_talker        # publishes Hello World: 1, 2, 3, …
+./bazel-bin/cpp_listener/cpp_listener    # in another terminal; hears 2, 3, 4, …
+```
+
+Verified both directions: `cpp_talker` → stock `ros2 run demo_nodes_cpp
+listener` drops message 1 the same way, and stock `demo_nodes_cpp talker`
+(timer) → `cpp_listener` drops nothing. `cpp_talker` has a
+`WAIT_FOR_SUBSCRIBER` constant (default `false`) that, when `true`, waits for a
+matched subscriber before the first publish — which is what the C++ timer buys,
+and it delivers `Hello World: 1`. GIF reproducible with `demo/capture_cpp.py`
+and `demo/render_cpp.py`.
 
 ## Installing ROS 2
 

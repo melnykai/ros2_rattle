@@ -1,0 +1,54 @@
+//! A Rattle port of the `demo_nodes_cpp` listener.
+//!
+//! Subscribes to `chatter` (`example_interfaces/msg/String`) and prints each
+//! message as `I heard: [Hello World: N]`, matching the stock C++ listener. It
+//! receives from either the C++ talker or the Rattle `cpp_talker`.
+
+use std::ffi::c_void;
+use std::str;
+
+unsafe extern "C" {
+    fn ros_listener_create() -> *mut c_void;
+    fn ros_listener_take(handle: *mut c_void, out: &mut [u8], timeout_ms: u64) -> i64;
+    fn ros_listener_destroy(handle: *mut c_void);
+}
+
+/// Receive this many messages then shut down cleanly; 0 means forever.
+const LIMIT: u64 = 0;
+
+#[unconfined]
+fn main() -> u8 {
+    let handle = unsafe { ros_listener_create() };
+    if handle.is_null() {
+        println!("listener: could not start ROS 2");
+        return 1;
+    }
+
+    let mut buffer = [0u8; 256];
+    let mut heard: u64 = 0;
+    loop {
+        let length = unsafe { ros_listener_take(handle, &mut buffer[..], 1000) };
+        if length == -2 {
+            println!("listener: take failed");
+            break;
+        }
+        if length < 0 {
+            continue;
+        }
+
+        let full = length as usize;
+        let copied = if full < buffer.len() { full } else { buffer.len() };
+        match str::from_utf8(&buffer[..copied]) {
+            Ok(text) => println!("I heard: [{text}]"),
+            Err(_) => println!("I heard {full} bytes (not UTF-8)"),
+        }
+
+        heard += 1;
+        if LIMIT != 0 && heard >= LIMIT {
+            break;
+        }
+    }
+
+    unsafe { ros_listener_destroy(handle) };
+    0
+}
