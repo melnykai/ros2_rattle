@@ -1,5 +1,7 @@
 # A ROS 2 talker (and listener) node in Rattle
 
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+
 A minimal ROS 2 **talker**: it publishes a `std_msgs/msg/String` on the topic
 `chatter` once a second. "Done" means that, with the node running,
 `ros2 topic echo /chatter` in a second terminal shows its messages. A matching
