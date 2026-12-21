@@ -72,24 +72,24 @@ CI runs on a **self-hosted runner**, because the build needs the prebuilt
 Rattle compiler and a full ROS 2 install — neither is reproducible on a stock
 GitHub-hosted runner. The [`build`](.github/workflows/build.yml) workflow builds
 all four nodes on every push to `main` (and on manual dispatch), then
-**smoke-runs the talker**: it starts the node and confirms a `String` actually
-lands on `/chatter` (pinned to its own `ROS_DOMAIN_ID`, localhost-only, so it
-cannot disturb other ROS traffic on the machine). It is deliberately
-**push-only**: there is no `pull_request` trigger, and the repo
+**smoke-runs the talker → listener round-trip**: it starts both Rattle nodes
+and confirms the listener actually receives a message the talker published
+(pinned to its own `ROS_DOMAIN_ID`, localhost-only, so it cannot disturb other
+ROS traffic on the machine). It is deliberately **push-only**: there is no `pull_request` trigger, and the repo
 requires approval for all external contributors, so no fork can run code on the
 runner's machine. See [Self-hosted CI](#self-hosted-ci) for how the runner is
 set up.
 
 The build is **unproved** (`proved = False`) — it compiles and links, it proves
-nothing. CI builds all four nodes and smoke-runs the talker; the listener and
-the two `cpp_*` nodes were additionally verified by hand (the multi-node
-and interop runs are time- and network-dependent and stay out of CI). Last
-manual run verification **2026-12-21**:
+nothing. CI builds all four nodes and smoke-runs the talker → listener
+round-trip; the two `cpp_*` interop runs were additionally verified by hand
+(interop against the stock C++ nodes is time- and network-dependent and stays
+out of CI). Last manual run verification **2026-12-21**:
 
 | Target | CI build | Run |
 | --- | --- | --- |
 | `//talker:talker` | ✅ | ✅ CI: publishes to `/chatter` |
-| `//listener:listener` | ✅ | ✅ by hand: heard the talker |
+| `//listener:listener` | ✅ | ✅ CI: hears the talker |
 | `//cpp_talker:cpp_talker` | ✅ | ✅ by hand: against the stock C++ listener |
 | `//cpp_listener:cpp_listener` | ✅ | ✅ by hand: against the stock C++ talker |
 

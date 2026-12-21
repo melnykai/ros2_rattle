@@ -52,32 +52,38 @@ jobs:
             test -x "bazel-bin/$b" && echo "ok: $b" || { echo "missing: $b"; exit 1; }
           done
 
-      - name: Smoke-run the talker on an isolated domain
-        # Prove the node actually runs under ROS, not just that it links: start
-        # the talker and confirm a std_msgs String lands on /chatter. Pinned to
-        # its own ROS_DOMAIN_ID and localhost-only so it can't see or disturb
-        # any other ROS traffic on the runner's machine.
+      - name: Smoke-run the talker -> listener round-trip
+        # Prove both nodes actually run under ROS, not just that they link:
+        # start the Rattle listener and the Rattle talker and confirm the
+        # listener receives a message the talker published. Pinned to its own
+        # ROS_DOMAIN_ID and localhost-only so it can't see or disturb any other
+        # ROS traffic on the runner's machine.
         run: |
           # set +e: the default CI shell is `bash -e`, under which a kill of an
-          # already-exited talker (or a non-zero echo) would abort the step
-          # before we could report why. Handle outcomes explicitly instead.
+          # already-exited node (or a non-zero grep) would abort the step before
+          # we could report why. Handle outcomes explicitly instead.
           set +e
           export PATH="$HOME/.local/bin:/usr/bin:/bin"
           source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
           export ROS_DOMAIN_ID=42 ROS_LOCALHOST_ONLY=1
+          ./bazel-bin/listener/listener > listener.out 2>&1 &
+          LPID=$!
           ./bazel-bin/talker/talker > talker.out 2>&1 &
           TPID=$!
-          # --once exits after the first message; timeout bounds the wait.
-          msg=$(timeout 20 ros2 topic echo --once /chatter 2>echo.err)
-          rc=$?
-          kill "$TPID" 2>/dev/null
-          wait "$TPID" 2>/dev/null
+          # Poll (bounded): pass as soon as the listener prints a received line.
+          ok=0
+          for i in $(seq 1 25); do
+            if grep -q "I heard: Hello, Rattle!" listener.out 2>/dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          kill "$TPID" "$LPID" 2>/dev/null
+          wait 2>/dev/null
           echo "--- talker stdout (first 3) ---"; head -3 talker.out
-          echo "--- ros2 echo stderr ---"; cat echo.err
-          echo "--- ros2 echo rc=$rc, message: ---"; printf '%s\n' "$msg"
-          if printf '%s' "$msg" | grep -q "Hello, Rattle!"; then
-            echo "smoke test passed"
+          echo "--- listener stdout (first 3) ---"; head -3 listener.out
+          echo "--- waited ${i}s, ok=$ok ---"
+          if [ "$ok" -eq 1 ]; then
+            echo "round-trip smoke test passed"
           else
-            echo "::error::no String message received on /chatter"
+            echo "::error::listener never received a message from the talker"
             exit 1
           fi
