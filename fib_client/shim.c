@@ -17,6 +17,7 @@
 #include <rcl/error_handling.h>
 #include <rcl_action/rcl_action.h>
 #include <action_msgs/msg/goal_status_array.h>
+#include <action_msgs/srv/cancel_goal.h>
 #include <example_interfaces/action/fibonacci.h>
 
 struct fib_client {
@@ -29,8 +30,10 @@ struct fib_client {
     example_interfaces__action__Fibonacci_FeedbackMessage feedback_msg;
     example_interfaces__action__Fibonacci_GetResult_Response result_response;
     action_msgs__msg__GoalStatusArray status_array;
+    action_msgs__srv__CancelGoal_Response cancel_response;
 
     uint8_t goal_id[16];
+    long cancel_after;  // cancel after this many feedbacks; 0 = never
 };
 
 void *ros_fib_client_create(void) {
@@ -93,8 +96,19 @@ void *ros_fib_client_create(void) {
     if (!action_msgs__msg__GoalStatusArray__init(&self->status_array)) {
         goto result_fini;
     }
+    if (!action_msgs__srv__CancelGoal_Response__init(&self->cancel_response)) {
+        goto status_fini;
+    }
+
+    // Optional: cancel the goal after N feedback messages (for the cancel demo
+    // and CI). Default 0 means run to completion, so the success path is
+    // unchanged when the variable is unset.
+    const char *after = getenv("FIB_CANCEL_AFTER");
+    self->cancel_after = (after != NULL) ? atol(after) : 0;
     return self;
 
+status_fini:
+    action_msgs__msg__GoalStatusArray__fini(&self->status_array);
 result_fini:
     example_interfaces__action__Fibonacci_GetResult_Response__fini(
         &self->result_response);
@@ -276,11 +290,82 @@ long long ros_fib_client_result_at(void *handle, unsigned long i) {
     return (long long)self->result_response.result.sequence.data[i];
 }
 
+// The goal status carried on the final result response: 4 = SUCCEEDED,
+// 5 = CANCELED, 6 = ABORTED (action_msgs/msg/GoalStatus constants).
+long ros_fib_client_result_status(void *handle) {
+    return (long)((struct fib_client *)handle)->result_response.status;
+}
+
+// How many feedbacks to receive before requesting a cancel (0 = never),
+// from the FIB_CANCEL_AFTER environment variable read at create.
+long ros_fib_client_cancel_after(void *handle) {
+    return ((struct fib_client *)handle)->cancel_after;
+}
+
+// Requests cancellation of the goal in flight and waits up to timeout_ms for
+// the cancel service's reply, servicing feedback/status/result meanwhile.
+// Returns 1 if the server accepted the cancel, 0 if it rejected it or timed
+// out, -1 on error.
+long ros_fib_client_cancel(void *handle, unsigned long timeout_ms) {
+    struct fib_client *self = handle;
+
+    action_msgs__srv__CancelGoal_Request request;
+    memset(&request, 0, sizeof request);
+    memcpy(request.goal_info.goal_id.uuid, self->goal_id, 16);
+    int64_t sequence_number;
+    if (rcl_action_send_cancel_request(&self->action_client, &request,
+                                       &sequence_number) != RCL_RET_OK) {
+        return -1;
+    }
+
+    unsigned long waited = 0;
+    for (;;) {
+        rcl_ret_t w = wait_once(self, 200);
+        if (w == RCL_RET_OK) {
+            bool fb, st, gr, cr, rr;
+            if (rcl_action_client_wait_set_get_entities_ready(
+                    &self->wait_set, &self->action_client, &fb, &st, &gr, &cr,
+                    &rr) != RCL_RET_OK) {
+                return -1;
+            }
+            if (cr) {
+                rmw_request_id_t header;
+                if (rcl_action_take_cancel_response(
+                        &self->action_client, &header, &self->cancel_response)
+                    != RCL_RET_OK) {
+                    return -1;
+                }
+                return self->cancel_response.goals_canceling.size > 0 ? 1 : 0;
+            }
+            // Keep the other channels drained so the wait set does not stay hot.
+            if (fb) {
+                rcl_action_take_feedback(&self->action_client,
+                                         &self->feedback_msg);
+            }
+            if (st) {
+                rcl_action_take_status(&self->action_client, &self->status_array);
+            }
+            if (rr) {
+                rmw_request_id_t header;
+                rcl_action_take_result_response(&self->action_client, &header,
+                                                &self->result_response);
+            }
+        } else if (w != RCL_RET_TIMEOUT) {
+            return -1;
+        }
+        waited += 200;
+        if (waited >= timeout_ms) {
+            return 0;
+        }
+    }
+}
+
 void ros_fib_client_destroy(void *handle) {
     struct fib_client *self = handle;
     if (self == NULL) {
         return;
     }
+    action_msgs__srv__CancelGoal_Response__fini(&self->cancel_response);
     action_msgs__msg__GoalStatusArray__fini(&self->status_array);
     example_interfaces__action__Fibonacci_GetResult_Response__fini(
         &self->result_response);

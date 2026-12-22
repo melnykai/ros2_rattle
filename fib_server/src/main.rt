@@ -27,8 +27,16 @@ unsafe extern "C" {
     // Appends one value to the sequence and publishes it as feedback.
     fn ros_fib_server_push(handle: *mut c_void, value: i64) -> i64;
 
+    // Non-blocking check for a cancel request. Returns 1 if the client asked to
+    // cancel this goal and the cancel was accepted (stop and finish_canceled),
+    // 0 if nothing to cancel, -1 on error.
+    fn ros_fib_server_check_cancel(handle: *mut c_void) -> i64;
+
     // Marks the current goal succeeded and makes its result available.
     fn ros_fib_server_finish(handle: *mut c_void) -> i64;
+
+    // Marks a canceling goal CANCELED and returns the partial sequence.
+    fn ros_fib_server_finish_canceled(handle: *mut c_void) -> i64;
 
     // Shuts ROS down and frees the handle.
     fn ros_fib_server_destroy(handle: *mut c_void);
@@ -66,7 +74,22 @@ fn main() -> u8 {
         let mut b: i64 = 1;
         let mut i: i64 = 0;
         let mut ok = true;
+        let mut canceled = false;
         while i < order {
+            // Between steps, see whether a client has asked to cancel. An action
+            // goal can be stopped partway; if so we stop computing and return
+            // what we have with a CANCELED status.
+            let cancel = unsafe { ros_fib_server_check_cancel(handle) };
+            if cancel == -1 {
+                println!("rattle_fibonacci_server: cancel check failed");
+                ok = false;
+                break;
+            }
+            if cancel == 1 {
+                canceled = true;
+                break;
+            }
+
             if unsafe { ros_fib_server_push(handle, a) } != 0 {
                 println!("rattle_fibonacci_server: feedback failed");
                 ok = false;
@@ -83,6 +106,19 @@ fn main() -> u8 {
         }
         if !ok {
             break;
+        }
+
+        if canceled {
+            if unsafe { ros_fib_server_finish_canceled(handle) } != 0 {
+                println!("rattle_fibonacci_server: finish_canceled failed");
+                break;
+            }
+            println!("goal canceled: returned {i} numbers");
+            served += 1;
+            if LIMIT != 0 && served >= LIMIT {
+                break;
+            }
+            continue;
         }
 
         if unsafe { ros_fib_server_finish(handle) } != 0 {

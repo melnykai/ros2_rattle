@@ -165,9 +165,36 @@ jobs:
           wait "$SPID" 2>/dev/null
           echo "--- fib_server stdout ---"; cat fib_server.out
           echo "--- fib_client stdout (rc=$rc) ---"; cat fib_client.out
-          if grep -q "result: 0 1 1 2 3 5 8 13 21 34" fib_client.out; then
+          if grep -q "result (SUCCEEDED): 0 1 1 2 3 5 8 13 21 34" fib_client.out; then
             echo "fibonacci action smoke test passed"
           else
             echo "::error::fib_client did not get the expected Fibonacci result"
+            exit 1
+          fi
+
+      - name: Smoke-run the Fibonacci action cancel path (server + client)
+        # The same action, canceled mid-goal: FIB_CANCEL_AFTER=5 makes the client
+        # request a cancel after five feedback messages. Confirm the client gets
+        # a CANCELED result with just the partial sequence, and that the server
+        # reports the goal canceled. Its own ROS_DOMAIN_ID, localhost-only.
+        run: |
+          set +e
+          export PATH="$HOME/.local/bin:/usr/bin:/bin"
+          source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
+          export ROS_DOMAIN_ID=57 ROS_LOCALHOST_ONLY=1
+          ./bazel-bin/fib_server/fib_server > fib_server_c.out 2>&1 &
+          SPID=$!
+          sleep 1.5
+          FIB_CANCEL_AFTER=5 timeout 25 ./bazel-bin/fib_client/fib_client > fib_client_c.out 2>&1
+          rc=$?
+          kill "$SPID" 2>/dev/null
+          wait "$SPID" 2>/dev/null
+          echo "--- fib_server stdout ---"; cat fib_server_c.out
+          echo "--- fib_client stdout (rc=$rc) ---"; cat fib_client_c.out
+          if grep -q "result (CANCELED): 0 1 1 2 3" fib_client_c.out \
+             && grep -q "goal canceled" fib_server_c.out; then
+            echo "fibonacci cancel smoke test passed"
+          else
+            echo "::error::the Fibonacci goal was not canceled as expected"
             exit 1
           fi

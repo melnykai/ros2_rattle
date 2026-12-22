@@ -77,9 +77,10 @@ CI runs on a **self-hosted runner**, because the build needs the prebuilt
 Rattle compiler and a full ROS 2 install — neither is reproducible on a stock
 GitHub-hosted runner. The [`build`](.github/workflows/build.yml) workflow builds
 all eight nodes on every push to `main` (and on manual dispatch), then
-**smoke-runs four exchanges** — the `std_msgs` talker → listener, the `cpp_*`
-port talker → listener, the `AddTwoInts` service server → client, and the
-`Fibonacci` action server → client — starting the nodes and confirming the far
+**smoke-runs five exchanges** — the `std_msgs` talker → listener, the `cpp_*`
+port talker → listener, the `AddTwoInts` service server → client, the
+`Fibonacci` action server → client, and that same action **cancelled mid-goal**
+— starting the nodes and confirming the far
 end actually receives what the near end sent (each pinned to its own
 `ROS_DOMAIN_ID`, localhost-only, so they cannot disturb each other or other ROS
 traffic on the machine). It is deliberately **push-only**: there is no
@@ -89,7 +90,7 @@ runner's machine. See [Self-hosted CI](#self-hosted-ci) for how the runner is
 set up.
 
 The build is **unproved** (`proved = False`) — it compiles and links, it proves
-nothing. CI builds all eight nodes and smoke-runs the four exchanges above, each
+nothing. CI builds all eight nodes and smoke-runs the five exchanges above, each
 on its own ROS domain. Interop against the *stock* ROS 2 tooling was
 additionally verified by hand (it depends on separately launched external nodes
 and stays out of CI). Last manual interop verification **2026-12-22**:
@@ -102,8 +103,8 @@ and stays out of CI). Last manual interop verification **2026-12-22**:
 | `//cpp_listener:cpp_listener` | ✅ | ✅ CI round-trip; by hand vs stock C++ talker |
 | `//add_server:add_server` | ✅ | ✅ CI service; by hand vs stock C++ client |
 | `//add_client:add_client` | ✅ | ✅ CI service; by hand vs stock C++ server |
-| `//fib_server:fib_server` | ✅ | ✅ CI action; by hand vs `ros2 action send_goal` |
-| `//fib_client:fib_client` | ✅ | ✅ CI action: feedback + result |
+| `//fib_server:fib_server` | ✅ | ✅ CI action + cancel; by hand vs `ros2 action send_goal` (incl. Ctrl-C cancel) |
+| `//fib_client:fib_client` | ✅ | ✅ CI action: feedback + result, and cancel path |
 
 Toolchain: Rattle compiler at `../rattle/rattle/build/rattle`, Bazel 9.3.1,
 ROS 2 Lyrical Luth on Ubuntu 26.04 (`x86_64`).
@@ -288,7 +289,7 @@ Run them in two terminals (ROS sourced in both):
 
 ```sh
 ./bazel-bin/fib_server/fib_server     # prints: rattle_fibonacci_server: ready on /fibonacci
-./bazel-bin/fib_client/fib_client     # prints feedback growing, then: result: 0 1 1 2 3 ...
+./bazel-bin/fib_client/fib_client     # feedback growing, then: result (SUCCEEDED): 0 1 1 2 3 ...
 ```
 
 The server is wire-compatible with the stock tooling — a plain
@@ -298,7 +299,31 @@ The server is wire-compatible with the stock tooling — a plain
 ros2 action send_goal /fibonacci example_interfaces/action/Fibonacci "{order: 10}" --feedback
 ```
 
-GIF reproducible with `demo/capture_fib.py` + `demo/render_fib.py`.
+### Cancelling a goal
+
+An action goal can be stopped partway. Between Fibonacci steps the server polls
+for a cancel request (non-blocking); if it accepts one, it moves the goal
+`EXECUTING → CANCELING → CANCELED` and returns the **partial** sequence with a
+`CANCELED` status instead of `SUCCEEDED`. The client can ask to cancel after a
+set number of feedback messages by setting `FIB_CANCEL_AFTER`:
+
+```sh
+FIB_CANCEL_AFTER=5 ./bazel-bin/fib_client/fib_client
+# feedback grows to five, then:
+#   requesting cancel after 5 feedback messages
+#   cancel accepted by server
+#   result (CANCELED): 0 1 1 2 3
+# and the server prints: goal canceled: returned 5 numbers
+```
+
+![The Rattle Fibonacci action cancelled mid-goal: feedback grows to 0 1 1 2 3, the client requests a cancel, the server accepts it, and the client prints result (CANCELED): 0 1 1 2 3.](demo-fib-cancel.gif)
+
+This is wire-compatible too: interrupting a stock `ros2 action send_goal
+--feedback` (Ctrl-C) issues a real cancel that the Rattle server honours,
+returning the partial sequence it had produced so far.
+
+GIFs reproducible with `demo/capture_fib.py` + `demo/render_fib.py` (set
+`FIB_CANCEL_AFTER` for the cancel one).
 
 ## Installing ROS 2
 

@@ -1,10 +1,15 @@
-"""Render demo/fib_events.jsonl into ros/demo-fib.gif."""
+"""Render demo/fib_events.jsonl into ros/demo-fib.gif.
+
+With FIB_CANCEL_AFTER set, renders demo/fib_cancel_events.jsonl into
+ros/demo-fib-cancel.gif with a cancel-path caption instead.
+"""
 import json, os
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-EVENTS = os.path.join(HERE, "fib_events.jsonl")
-OUT = os.path.join(HERE, "..", "demo-fib.gif")
+CANCEL = os.environ.get("FIB_CANCEL_AFTER")
+EVENTS = os.path.join(HERE, "fib_cancel_events.jsonl" if CANCEL else "fib_events.jsonl")
+OUT = os.path.join(HERE, "..", "demo-fib-cancel.gif" if CANCEL else "demo-fib.gif")
 FONT_PATH = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf"
 
 events = [json.loads(l) for l in open(EVENTS)]
@@ -77,8 +82,10 @@ for k, T in enumerate(times):
               lines_for("server", "./bazel-bin/fib_server/fib_server", SERVE, T), cursor)
     draw_pane(d, MARGIN + PANE_W + GAP, MARGIN, "fib_client  —  Rattle",
               lines_for("client", "./bazel-bin/fib_client/fib_client", CALL, T), cursor)
-    cap = ("Fibonacci action: the server publishes the sequence as feedback while "
-           "it computes, then returns it as the result")
+    cap = (("Cancelling a goal: the client requests a cancel mid-sequence; the "
+            "server stops and returns the partial result as CANCELED") if CANCEL else
+           ("Fibonacci action: the server publishes the sequence as feedback while "
+            "it computes, then returns it as the result"))
     d.text((MARGIN, MARGIN + PANE_H + 8), cap, font=small, fill=CAP_FG)
     frames.append(img.convert("P", palette=Image.ADAPTIVE, colors=64))
 

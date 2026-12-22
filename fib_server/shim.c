@@ -42,6 +42,7 @@ struct fib_server {
     example_interfaces__action__Fibonacci_FeedbackMessage feedback_msg;
     example_interfaces__action__Fibonacci_GetResult_Response result_response;
     int result_ready;
+    int8_t result_status;  // STATUS_SUCCEEDED or STATUS_CANCELED
 
     rmw_request_id_t pending_header;  // a result request taken before finish
     int have_pending;
@@ -175,8 +176,7 @@ long ros_fib_server_take_goal(void *handle, unsigned long timeout_ms) {
         if (rcl_action_take_result_request(&self->action_server, &header,
                                            &request) == RCL_RET_OK) {
             if (self->result_ready) {
-                self->result_response.status =
-                    action_msgs__msg__GoalStatus__STATUS_SUCCEEDED;
+                self->result_response.status = self->result_status;
                 rcl_action_send_result_response(&self->action_server, &header,
                                                 &self->result_response);
             } else {
@@ -251,9 +251,123 @@ long ros_fib_server_finish(void *handle) {
     publish_status(self);
     self->result_response.result.sequence.size = self->seq_len;
     self->result_ready = 1;
+    self->result_status = action_msgs__msg__GoalStatus__STATUS_SUCCEEDED;
     if (self->have_pending) {
-        self->result_response.status =
-            action_msgs__msg__GoalStatus__STATUS_SUCCEEDED;
+        self->result_response.status = self->result_status;
+        rcl_action_send_result_response(&self->action_server,
+                                        &self->pending_header,
+                                        &self->result_response);
+        self->have_pending = 0;
+    }
+    return 0;
+}
+
+// Non-blocking poll for a cancel request. If a client has asked to cancel this
+// goal and rcl accepts it, moves the goal to CANCELING, answers the cancel
+// service, republishes status, and returns 1 (Rattle should stop computing and
+// call finish_canceled). A result request arriving in the same wake is stashed
+// as usual. Returns 0 when there is no accepted cancel, -1 on error.
+long ros_fib_server_check_cancel(void *handle) {
+    struct fib_server *self = handle;
+
+    if (rcl_wait_set_clear(&self->wait_set) != RCL_RET_OK) {
+        return -1;
+    }
+    size_t index;
+    if (rcl_action_wait_set_add_action_server(&self->wait_set,
+                                              &self->action_server, &index)
+        != RCL_RET_OK) {
+        return -1;
+    }
+    rcl_ret_t waited = rcl_wait(&self->wait_set, 0);  // non-blocking poll
+    if (waited == RCL_RET_TIMEOUT) {
+        return 0;
+    }
+    if (waited != RCL_RET_OK) {
+        return -1;
+    }
+
+    bool goal_ready = false, cancel_ready = false, result_ready = false,
+         goal_expired = false;
+    if (rcl_action_server_wait_set_get_entities_ready(
+            &self->wait_set, &self->action_server, &goal_ready, &cancel_ready,
+            &result_ready, &goal_expired) != RCL_RET_OK) {
+        return -1;
+    }
+
+    // Stash a result request that happens to arrive now, same as take_goal.
+    if (result_ready) {
+        rmw_request_id_t header;
+        example_interfaces__action__Fibonacci_GetResult_Request request;
+        memset(&request, 0, sizeof request);
+        if (rcl_action_take_result_request(&self->action_server, &header,
+                                           &request) == RCL_RET_OK) {
+            if (self->result_ready) {
+                self->result_response.status = self->result_status;
+                rcl_action_send_result_response(&self->action_server, &header,
+                                                &self->result_response);
+            } else {
+                self->pending_header = header;
+                self->have_pending = 1;
+            }
+        }
+    }
+
+    if (!cancel_ready) {
+        return 0;
+    }
+
+    rmw_request_id_t header;
+    rcl_action_cancel_request_t cancel_request;
+    memset(&cancel_request, 0, sizeof cancel_request);
+    if (rcl_action_take_cancel_request(&self->action_server, &header,
+                                       &cancel_request) != RCL_RET_OK) {
+        return 0;
+    }
+
+    rcl_action_cancel_response_t cancel_response =
+        rcl_action_get_zero_initialized_cancel_response();
+    if (rcl_action_process_cancel_request(&self->action_server, &cancel_request,
+                                          &cancel_response) != RCL_RET_OK) {
+        rcl_action_cancel_response_fini(&cancel_response);
+        return -1;
+    }
+    // process_cancel_request lists the goals it is willing to cancel, but it
+    // does not move the state machine: we must transition the goal ourselves
+    // (EXECUTING -> CANCELING) before acknowledging the cancel service.
+    int accepted = cancel_response.msg.goals_canceling.size > 0;
+    if (accepted) {
+        if (rcl_action_update_goal_state(self->goal_handle,
+                                         GOAL_EVENT_CANCEL_GOAL) != RCL_RET_OK) {
+            rcl_action_cancel_response_fini(&cancel_response);
+            return -1;
+        }
+    }
+    rcl_action_send_cancel_response(&self->action_server, &header,
+                                    &cancel_response);
+    rcl_action_cancel_response_fini(&cancel_response);
+
+    if (accepted) {
+        publish_status(self);
+        return 1;
+    }
+    return 0;
+}
+
+// Marks a CANCELING goal CANCELED and caches the partial sequence as its
+// result with status CANCELED. Mirrors finish, but for the cancel path.
+long ros_fib_server_finish_canceled(void *handle) {
+    struct fib_server *self = handle;
+    if (rcl_action_update_goal_state(self->goal_handle, GOAL_EVENT_CANCELED)
+        != RCL_RET_OK) {
+        return -1;
+    }
+    publish_status(self);
+    self->result_response.result.sequence.size = self->seq_len;
+    self->result_ready = 1;
+    self->result_status = action_msgs__msg__GoalStatus__STATUS_CANCELED;
+    if (self->have_pending) {
+        self->result_response.status = self->result_status;
         rcl_action_send_result_response(&self->action_server,
                                         &self->pending_header,
                                         &self->result_response);

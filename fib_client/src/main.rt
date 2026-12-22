@@ -30,6 +30,17 @@ unsafe extern "C" {
     fn ros_fib_client_result_len(handle: *mut c_void) -> i64;
     fn ros_fib_client_result_at(handle: *mut c_void, i: u64) -> i64;
 
+    // The final result's goal status: 4 SUCCEEDED, 5 CANCELED, 6 ABORTED.
+    fn ros_fib_client_result_status(handle: *mut c_void) -> i64;
+
+    // Cancel the goal after this many feedbacks (0 = never), from the
+    // FIB_CANCEL_AFTER environment variable.
+    fn ros_fib_client_cancel_after(handle: *mut c_void) -> i64;
+
+    // Requests cancellation of the goal in flight. 1 accepted, 0 rejected or
+    // timed out, -1 on error.
+    fn ros_fib_client_cancel(handle: *mut c_void, timeout_ms: u64) -> i64;
+
     // Shuts ROS down and frees the handle.
     fn ros_fib_client_destroy(handle: *mut c_void);
 }
@@ -58,6 +69,12 @@ fn main() -> u8 {
     }
     println!("goal accepted: fibonacci order {ORDER}");
 
+    // 0 means run to completion; a positive value asks to cancel the goal once
+    // that many feedback messages have arrived (set via FIB_CANCEL_AFTER).
+    let cancel_after = unsafe { ros_fib_client_cancel_after(handle) };
+    let mut feedbacks: i64 = 0;
+    let mut requested_cancel = false;
+
     let mut status: u8 = 0;
     loop {
         let event = unsafe { ros_fib_client_spin(handle, 5000) };
@@ -81,10 +98,30 @@ fn main() -> u8 {
                 i += 1;
             }
             println!("{line}");
+
+            feedbacks += 1;
+            if cancel_after > 0 && !requested_cancel && feedbacks >= cancel_after {
+                requested_cancel = true;
+                println!("requesting cancel after {feedbacks} feedback messages");
+                if unsafe { ros_fib_client_cancel(handle, 5000) } == 1 {
+                    println!("cancel accepted by server");
+                } else {
+                    println!("cancel rejected or timed out");
+                }
+            }
         }
         if event == 2 {
             let len = unsafe { ros_fib_client_result_len(handle) };
-            let mut line = format!("result:");
+            let result_status = unsafe { ros_fib_client_result_status(handle) };
+            // 4 = SUCCEEDED, 5 = CANCELED (action_msgs/msg/GoalStatus).
+            let label = if result_status == 5 {
+                "CANCELED"
+            } else if result_status == 4 {
+                "SUCCEEDED"
+            } else {
+                "FINISHED"
+            };
+            let mut line = format!("result ({label}):");
             let mut i: i64 = 0;
             while i < len {
                 let value = unsafe { ros_fib_client_result_at(handle, i as u64) };
