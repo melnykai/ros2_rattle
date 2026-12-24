@@ -64,5 +64,10 @@ rattle_binary(
     cc_deps = [":shim"],
     foreign_stack = "2097152",
     proved = False,
-    deps = ["@rattle//library/std"],
+    # //add_logic is a proved crate. This unproved program links its code and
+    # does not run its proofs; `bazel build //add_logic` does that.
+    deps = [
+        "//add_logic",
+        "@rattle//library/std",
+    ],
 )

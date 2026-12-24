@@ -89,8 +89,9 @@ requires approval for all external contributors, so no fork can run code on the
 runner's machine. See [Self-hosted CI](#self-hosted-ci) for how the runner is
 set up.
 
-The build is **unproved** (`proved = False`) — it compiles and links, it proves
-nothing. CI builds all eight nodes and smoke-runs the five exchanges above, each
+The eight nodes are **unproved** builds (`proved = False`) — they compile and
+link, and that proves nothing. One function, `add_two`, is proved separately
+and outside CI (see "The first proved function"). CI builds all eight nodes and smoke-runs the five exchanges above, each
 on its own ROS domain. Interop against the *stock* ROS 2 tooling was
 additionally verified by hand (it depends on separately launched external nodes
 and stays out of CI). Last manual interop verification **2026-12-22**:
@@ -242,10 +243,12 @@ Same shape as the talker: the C shim (`add_server/shim.c`,
 `add_client/shim.c`) wraps rcl's service and client APIs behind opaque handles
 and plain-scalar functions, and the Rattle program holds the loop. The point of
 the exercise is that the **server does the addition in Rattle** — the shim hands
-it the two operands, Rattle computes `a.wrapping_add(b)` (wrapping to match the
-C service's `int64` overflow rather than trapping), and only then does the shim
-send the reply. The client is synchronous: one call sends a request and blocks
-for its response.
+it the two operands, Rattle computes the sum, and only then does the shim send
+the reply. When the sum fits in an `int64`, the proved function `add_two`
+computes it (see "The first proved function" below). When it does not, the
+server uses `a.wrapping_add(b)`, wrapping to match the C service's `int64`
+overflow rather than trapping. The client is synchronous: one call sends a
+request and blocks for its response.
 
 Run them in two terminals (ROS sourced in both):
 
@@ -264,6 +267,51 @@ ros2 service call /add_two_ints example_interfaces/srv/AddTwoInts "{a: 2, b: 3}"
 ```
 
 GIF reproducible with `demo/capture_service.py` + `demo/render_service.py`.
+
+### The first proved function: `add_two`
+
+The crate `add_logic/` holds one function, and it is the only proved code in
+this repository:
+
+```rust
+#[total]
+pub fn add_two(a: i64, b: i64) -> i64
+    requires { (pos (2 ^ 63) +ℤ a +ℤ b ≥ℤ pos 0) × (a +ℤ b ≤ℤ pos (2 ^ 63 - 1)) }
+    ensures { result ≡ a +ℤ b }
+{
+    a + b
+}
+```
+
+Read it as: given that the mathematical sum of `a` and `b` fits in an `i64`
+(`requires`), the result is exactly that sum (`ensures`), and `#[total]` adds
+that the function always finishes and never panics. Building the crate makes
+the prover check this for every pair of inputs that meets the condition.
+`add_server` calls `add_two` for every request whose sum fits.
+
+What this does **not** cover:
+
+- **The guard.** `sum_fits` in `add_server/src/main.rt` decides at run time
+  whether the condition holds. It is ordinary unproved code, and the prover
+  does not check that the call meets `add_two`'s `requires`, because
+  `add_server` is an unproved build.
+- **Everything else in the node:** the serve loop, the wrap-around path, the C
+  shim, rcl and the middleware.
+- **CI.** The workflow builds `add_server`, which links `add_logic`'s code and
+  runs no proof. An unproved program never proves the crates below it.
+
+To run the proof yourself:
+
+```sh
+bazel build //add_logic      # proves add_two; do not use //... on a small machine
+```
+
+The first proved build on a machine compiles the prover's own support code and
+wanted most of 32 GiB of memory here, so the proof was run by hand on a second
+machine with that support already built, on 2026-12-23, against the same two
+files (`add_logic/src/lib.rt`, `add_logic/proofs/Lib.antt`). There the build
+passed, and a control with the contract changed to `a +ℤ b +ℤ 1` failed, as it
+should.
 
 ## An action: Fibonacci (long-running goal)
 
@@ -380,9 +428,10 @@ All three of ROS 2's core patterns in Rattle: **topics** (the talker and
 listener, plus the timer-less `cpp_*` port of `demo_nodes_cpp`), a **service**
 (the `AddTwoInts` `add_server`/`add_client`), and an **action** (the `Fibonacci`
 `fib_server`/`fib_client`). All build and run on ROS 2 Lyrical (Ubuntu 26.04),
-verified by running the nodes together and against the stock ROS 2 tooling. It
-is an **unproved** build — it proves nothing. Not covered here: QoS and
-parameter tuning, goal cancellation, and a by-hand (non-Bazel) link.
+verified by running the nodes together and against the stock ROS 2 tooling.
+Every node is an **unproved** build. One function is proved: `add_two`, the
+addition that `add_server` calls. Not covered here: QoS and parameter tuning,
+and a by-hand (non-Bazel) link.
 
 ## License
 

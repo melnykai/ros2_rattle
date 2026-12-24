@@ -1,0 +1,25 @@
+//! The formally **verified** core of the AddTwoInts service.
+//!
+//! Every other crate in ros2_rattle is an *unproved* build (`proved = False`):
+//! it compiles and links, but proves nothing. This one is different. The
+//! AddTwoInts service (`example_interfaces/srv/AddTwoInts`) adds two `int64`
+//! values; `add_two` states that as a machine-checked contract and the
+//! Rattle/AnTT prover discharges it at build time:
+//!
+//!   * given that the mathematical sum is representable in `i64`
+//!     (the `requires` clause), the function returns *exactly* that sum
+//!     (the `ensures` clause) — proven, with no overflow trap, and
+//!   * `#[total]` means it always terminates and never panics.
+//!
+//! `proved` defaults to `true`, so `bazel build //add_logic:add_logic` runs the
+//! prover (Contracts / Theorem / Typing). The unproved `add_server` node does
+//! the same addition at runtime with `wrapping_add`; here it is the subject of
+//! a proof instead. This is the first proved crate in the repo.
+
+#[total]
+pub fn add_two(a: i64, b: i64) -> i64
+    requires { (pos (2 ^ 63) +ℤ a +ℤ b ≥ℤ pos 0) × (a +ℤ b ≤ℤ pos (2 ^ 63 - 1)) }
+    ensures { result ≡ a +ℤ b }
+{
+    a + b
+}

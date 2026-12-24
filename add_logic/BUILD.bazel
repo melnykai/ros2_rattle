@@ -1,0 +1,11 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+# The first PROVED crate in ros2_rattle. Unlike the node targets (which set
+# `proved = False`), this one leaves `proved` at its default of True, so the
+# build runs the AnTT prover over `add_two`'s contract. No FFI, no ROS: it is a
+# pure Rattle library whose single function is the verified core of AddTwoInts.
+rattle_library(
+    name = "add_logic",
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

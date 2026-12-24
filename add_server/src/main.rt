@@ -7,12 +7,20 @@
 //! addition itself. Like the talker and listener, it is an unproved build and
 //! `main` is `#[unconfined]`.
 //!
+//! One piece of it is proved: the addition is `add_logic::add_two`, whose
+//! contract (the result is exactly a + b, given that the sum fits in an i64)
+//! the prover checks when the crate `//add_logic` is built. Nothing else here
+//! is proved: not `sum_fits`, which guards that contract's condition at run
+//! time, not the loop, and not the C shim.
+//!
 //! Verify against the stock client:
 //!   ros2 run demo_nodes_cpp add_two_ints_client
 //! or call it by hand:
 //!   ros2 service call /add_two_ints example_interfaces/srv/AddTwoInts "{a: 2, b: 3}"
 
 use std::ffi::c_void;
+
+use add_logic::add_two;
 
 unsafe extern "C" {
     // Starts ROS and returns an opaque handle, or a null pointer on failure.
@@ -38,6 +46,14 @@ unsafe extern "C" {
 /// 0 means run forever and stop with Ctrl-C, as a normal ROS 2 server does.
 const LIMIT: u64 = 0;
 
+/// True when the mathematical sum a + b fits in an i64, which is what
+/// `add_two` requires. It computes no sum: one subtraction that cannot
+/// overflow (b >= 0 keeps `MAX - b` in range, b < 0 keeps `MIN - b` in range),
+/// then one comparison. This guard is ordinary, unproved code.
+fn sum_fits(a: i64, b: i64) -> bool {
+    if b >= 0 { a <= i64::MAX - b } else { a >= i64::MIN - b }
+}
+
 #[unconfined]
 fn main() -> u8 {
     let handle = unsafe { ros_add_server_create() };
@@ -61,15 +77,21 @@ fn main() -> u8 {
 
         let a = unsafe { ros_add_server_request_a(handle) };
         let b = unsafe { ros_add_server_request_b(handle) };
-        // The node's logic, in Rattle: wrapping_add matches the C service's
-        // int64 overflow behaviour instead of trapping.
-        let sum = a.wrapping_add(b);
+        // The node's logic, in Rattle. When the sum fits, the proved
+        // `add_two` computes it. When it does not, wrapping_add matches the
+        // C service's int64 overflow behaviour instead of trapping.
+        let fits = sum_fits(a, b);
+        let sum = if fits { add_two(a, b) } else { a.wrapping_add(b) };
 
         if unsafe { ros_add_server_respond(handle, sum) } != 0 {
             println!("rattle_add_server: respond failed");
             break;
         }
-        println!("add: {a} + {b} = {sum}");
+        if fits {
+            println!("add: {a} + {b} = {sum}");
+        } else {
+            println!("add: {a} + {b} = {sum} (wrapped: the sum does not fit in int64)");
+        }
 
         served += 1;
         if LIMIT != 0 && served >= LIMIT {

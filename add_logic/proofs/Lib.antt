@@ -1,0 +1,5 @@
+-- Proofs for add_logic (see src/lib.rt). `add_two`'s only obligations are the
+-- i64 overflow check (discharged by its `requires`) and the `result ≡ a +ℤ b`
+-- postcondition, both of which the `auto` search tactic closes; no per-function
+-- proof record is needed.
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
