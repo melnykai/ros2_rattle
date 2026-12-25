@@ -82,8 +82,10 @@ port talker → listener, the `AddTwoInts` service server → client, the
 `Fibonacci` action server → client, and that same action **cancelled mid-goal**
 — starting the nodes and confirming the far
 end actually receives what the near end sent (each pinned to its own
-`ROS_DOMAIN_ID`, localhost-only, so they cannot disturb each other or other ROS
-traffic on the machine). It is deliberately **push-only**: there is no
+`ROS_DOMAIN_ID` and to `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, so they cannot
+disturb each other or other ROS traffic). The older `ROS_LOCALHOST_ONLY=1` has
+no effect on ROS 2 Lyrical: a talker started with it was still heard from
+another network address. It is deliberately **push-only**: there is no
 `pull_request` trigger, and the repo
 requires approval for all external contributors, so no fork can run code on the
 runner's machine. See [Self-hosted CI](#self-hosted-ci) for how the runner is

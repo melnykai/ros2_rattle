@@ -61,7 +61,10 @@ jobs:
         # start the Rattle listener and the Rattle talker and confirm the
         # listener receives a message the talker published. Pinned to its own
         # ROS_DOMAIN_ID and localhost-only so it can't see or disturb any other
-        # ROS traffic on the runner's machine.
+        # ROS traffic on the runner's machine. Localhost-only is set with
+        # ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST: the older ROS_LOCALHOST_ONLY=1
+        # has no effect on ROS 2 Lyrical (a talker started with it was heard
+        # from another network address; measured 2026-12-25).
         run: |
           # set +e: the default CI shell is `bash -e`, under which a kill of an
           # already-exited node (or a non-zero grep) would abort the step before
@@ -69,7 +72,7 @@ jobs:
           set +e
           export PATH="$HOME/.local/bin:/usr/bin:/bin"
           source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
-          export ROS_DOMAIN_ID=42 ROS_LOCALHOST_ONLY=1
+          export ROS_DOMAIN_ID=42 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
           ./bazel-bin/listener/listener > listener.out 2>&1 &
           LPID=$!
           ./bazel-bin/talker/talker > talker.out 2>&1 &
@@ -100,7 +103,7 @@ jobs:
           set +e
           export PATH="$HOME/.local/bin:/usr/bin:/bin"
           source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
-          export ROS_DOMAIN_ID=43 ROS_LOCALHOST_ONLY=1
+          export ROS_DOMAIN_ID=43 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
           ./bazel-bin/cpp_listener/cpp_listener > cpp_listener.out 2>&1 &
           LPID=$!
           ./bazel-bin/cpp_talker/cpp_talker > cpp_talker.out 2>&1 &
@@ -130,7 +133,7 @@ jobs:
           set +e
           export PATH="$HOME/.local/bin:/usr/bin:/bin"
           source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
-          export ROS_DOMAIN_ID=44 ROS_LOCALHOST_ONLY=1
+          export ROS_DOMAIN_ID=44 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
           ./bazel-bin/add_server/add_server > add_server.out 2>&1 &
           SPID=$!
           sleep 1
@@ -155,7 +158,7 @@ jobs:
           set +e
           export PATH="$HOME/.local/bin:/usr/bin:/bin"
           source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
-          export ROS_DOMAIN_ID=56 ROS_LOCALHOST_ONLY=1
+          export ROS_DOMAIN_ID=56 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
           ./bazel-bin/fib_server/fib_server > fib_server.out 2>&1 &
           SPID=$!
           sleep 1.5
@@ -181,7 +184,7 @@ jobs:
           set +e
           export PATH="$HOME/.local/bin:/usr/bin:/bin"
           source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
-          export ROS_DOMAIN_ID=57 ROS_LOCALHOST_ONLY=1
+          export ROS_DOMAIN_ID=57 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
           ./bazel-bin/fib_server/fib_server > fib_server_c.out 2>&1 &
           SPID=$!
           sleep 1.5
