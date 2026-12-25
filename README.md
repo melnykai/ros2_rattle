@@ -184,7 +184,10 @@ publish lands at t≈1 s, after discovery has completed:
 So the fix, if you want message 0 delivered, is any of: publish the first
 message on a short delay / after a subscriber appears
 (`rcl_publisher_get_subscription_count`); or use **TRANSIENT_LOCAL** durability
-so late-matching subscribers still get the last sample. This node keeps the
+on both the publisher and the subscriber. The publisher then keeps the samples
+in its history, and a subscriber that matches later still gets them. Both
+sides have to ask for it: a subscriber left at the default VOLATILE gets
+nothing old, even from a TRANSIENT_LOCAL publisher. This node keeps the
 faithful minimal behaviour (immediate publish, default QoS) instead. The stock
 GIF is reproducible the same way as the Rattle one, with
 `demo/capture_stock.py` and `demo/render_stock.py`.
@@ -192,7 +195,8 @@ GIF is reproducible the same way as the Rattle one, with
 A subtlety worth stating: starting the **subscriber first does not help**.
 Matching only begins when the *publisher* is created, so a publisher that
 publishes immediately drops its first sample even to a subscriber that has been
-up for seconds. Only delaying the first publish (or TRANSIENT_LOCAL) fixes it.
+up for seconds. Only delaying the first publish (or TRANSIENT_LOCAL on both
+sides) fixes it.
 
 ## A Rattle port of the C++ demo (no timer)
 
