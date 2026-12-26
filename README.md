@@ -77,7 +77,8 @@ CI runs on a **self-hosted runner**, because the build needs the prebuilt
 Rattle compiler and a full ROS 2 install — neither is reproducible on a stock
 GitHub-hosted runner. The [`build`](.github/workflows/build.yml) workflow builds
 all eight nodes on every push to `main` (and on manual dispatch), then
-**smoke-runs five exchanges** — the `std_msgs` talker → listener, the `cpp_*`
+**smoke-runs six exchanges** — the `std_msgs` talker → listener, the same pair
+with TRANSIENT_LOCAL durability and a **late listener**, the `cpp_*`
 port talker → listener, the `AddTwoInts` service server → client, the
 `Fibonacci` action server → client, and that same action **cancelled mid-goal**
 — starting the nodes and confirming the far
@@ -93,7 +94,7 @@ set up.
 
 The eight nodes are **unproved** builds (`proved = False`) — they compile and
 link, and that proves nothing. One function, `add_two`, is proved separately
-and outside CI (see "The first proved function"). CI builds all eight nodes and smoke-runs the five exchanges above, each
+and outside CI (see "The first proved function"). CI builds all eight nodes and smoke-runs the six exchanges above, each
 on its own ROS domain. Interop against the *stock* ROS 2 tooling was
 additionally verified by hand (it depends on separately launched external nodes
 and stays out of CI). Last manual interop verification **2026-12-22**:
@@ -189,8 +190,9 @@ message on a short delay / after a subscriber appears
 on both the publisher and the subscriber. The publisher then keeps the samples
 in its history, and a subscriber that matches later still gets them. Both
 sides have to ask for it: a subscriber left at the default VOLATILE gets
-nothing old, even from a TRANSIENT_LOCAL publisher. This node keeps the
-faithful minimal behaviour (immediate publish, default QoS) instead. The stock
+nothing old, even from a TRANSIENT_LOCAL publisher. By default this node
+keeps the faithful minimal behaviour (immediate publish, default QoS); the
+durability can be switched at start, see "Choosing durability" below. The stock
 GIF is reproducible the same way as the Rattle one, with
 `demo/capture_stock.py` and `demo/render_stock.py`.
 
@@ -199,6 +201,46 @@ Matching only begins when the *publisher* is created, so a publisher that
 publishes immediately drops its first sample even to a subscriber that has been
 up for seconds. Only delaying the first publish (or TRANSIENT_LOCAL on both
 sides) fixes it.
+
+### Choosing durability: `CHATTER_DURABILITY`
+
+The Rattle talker and listener read one environment variable at start. With
+`CHATTER_DURABILITY=transient_local` the node asks for TRANSIENT_LOCAL
+durability; with anything else, or nothing, it stays VOLATILE. The Rattle
+program reads the variable and passes the choice to the C shim, which sets it
+in the publisher's or subscription's QoS.
+
+```sh
+CHATTER_DURABILITY=transient_local ./bazel-bin/talker/talker
+CHATTER_DURABILITY=transient_local ./bazel-bin/listener/listener   # even started later, hears from 0
+```
+
+What the listener hears first, for the four combinations (talker counts from 0,
+one message a second; run on 2026-12-26):
+
+| Talker | Listener | Listener started 2 s before | Listener started 3 s after |
+| --- | --- | --- | --- |
+| VOLATILE | VOLATILE | message 1 | message 4 |
+| TRANSIENT_LOCAL | VOLATILE | message 1 | message 4 |
+| TRANSIENT_LOCAL | TRANSIENT_LOCAL | **message 0** | **message 0** |
+| VOLATILE | TRANSIENT_LOCAL | nothing, ever | nothing, ever |
+
+Only TRANSIENT_LOCAL on both sides delivers message 0. The last row is the one
+to watch for: a TRANSIENT_LOCAL subscription does not match a VOLATILE
+publisher at all, so nothing arrives, and these nodes print no warning,
+because bare rcl installs no handler for the QoS-mismatch event. The stock
+tools do warn: `ros2 topic echo --qos-durability transient_local` against the
+VOLATILE Rattle talker prints "New publisher discovered on topic '/chatter',
+offering incompatible QoS. No messages will be received from it. Last
+incompatible policy: DURABILITY".
+
+The setting works against the stock tools in both directions: a late
+`ros2 topic echo --qos-durability transient_local` gets the Rattle talker's
+messages from 0, and a late Rattle listener gets the message that a
+TRANSIENT_LOCAL `ros2 topic pub` kept. The publisher keeps up to 10 messages
+(the default history depth), so a listener that joins much later gets the
+last 10, not all of them. Only `talker` and `listener` have the switch; the
+`cpp_*` port does not.
 
 ## A Rattle port of the C++ demo (no timer)
 
@@ -436,7 +478,8 @@ listener, plus the timer-less `cpp_*` port of `demo_nodes_cpp`), a **service**
 `fib_server`/`fib_client`). All build and run on ROS 2 Lyrical (Ubuntu 26.04),
 verified by running the nodes together and against the stock ROS 2 tooling.
 Every node is an **unproved** build. One function is proved: `add_two`, the
-addition that `add_server` calls. Not covered here: QoS and parameter tuning,
+addition that `add_server` calls. Not covered here: QoS beyond durability,
+parameters,
 and a by-hand (non-Bazel) link.
 
 ## License

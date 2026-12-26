@@ -95,6 +95,39 @@ jobs:
             exit 1
           fi
 
+      - name: Smoke-run TRANSIENT_LOCAL with a late listener
+        # Durability: start the Rattle talker with TRANSIENT_LOCAL, let it
+        # publish for 3 seconds with nobody listening, then start the Rattle
+        # listener with TRANSIENT_LOCAL. It must still hear message 0, which
+        # the publisher kept. With the default VOLATILE it would start at 3 or 4.
+        run: |
+          set +e
+          export PATH="$HOME/.local/bin:/usr/bin:/bin"
+          source "${ROS_SETUP:-/opt/ros/lyrical/setup.bash}"
+          export ROS_DOMAIN_ID=45 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+          export CHATTER_DURABILITY=transient_local
+          ./bazel-bin/talker/talker > tl_talker.out 2>&1 &
+          TPID=$!
+          sleep 3
+          ./bazel-bin/listener/listener > tl_listener.out 2>&1 &
+          LPID=$!
+          ok=0
+          for i in $(seq 1 20); do
+            if grep -q "I heard: Hello, Rattle! 0" tl_listener.out 2>/dev/null; then ok=1; break; fi
+            sleep 1
+          done
+          kill "$TPID" "$LPID" 2>/dev/null
+          wait 2>/dev/null
+          echo "--- talker stdout (first 3) ---"; head -3 tl_talker.out
+          echo "--- listener stdout (first 3) ---"; head -3 tl_listener.out
+          echo "--- waited ${i}s, ok=$ok ---"
+          if [ "$ok" -eq 1 ]; then
+            echo "TRANSIENT_LOCAL late-listener smoke test passed"
+          else
+            echo "::error::the late listener did not get message 0 from the TRANSIENT_LOCAL talker"
+            exit 1
+          fi
+
       - name: Smoke-run the cpp_talker -> cpp_listener round-trip
         # Same round-trip for the demo_nodes_cpp port (example_interfaces/String,
         # "Hello World: N"). A different ROS_DOMAIN_ID from the step above so the

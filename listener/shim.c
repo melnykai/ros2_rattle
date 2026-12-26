@@ -3,7 +3,8 @@
 // As with the talker, every ROS struct stays on the C side behind one opaque
 // handle. The handle owns a context, a node, a subscription, a wait set and
 // one reusable std_msgs/msg/String. The receive loop lives in the Rattle
-// program (listener/src/main.rt): it calls ros_listener_take in a loop.
+// program (listener/src/main.rt): it calls ros_listener_take in a loop. The
+// program also chooses the durability and passes it to ros_listener_create.
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -23,7 +24,11 @@ struct listener {
     std_msgs__msg__String message;
 };
 
-void *ros_listener_create(void) {
+// With `transient_local` nonzero the subscription asks for TRANSIENT_LOCAL
+// durability: it then also receives what a TRANSIENT_LOCAL publisher kept
+// before they matched, and it does not match a VOLATILE publisher at all.
+// With zero it is the default, VOLATILE.
+void *ros_listener_create(int transient_local) {
     struct listener *self = calloc(1, sizeof *self);
     if (self == NULL) {
         return NULL;
@@ -53,6 +58,9 @@ void *ros_listener_create(void) {
     self->subscription = rcl_get_zero_initialized_subscription();
     rcl_subscription_options_t subscription_options =
         rcl_subscription_get_default_options();
+    if (transient_local) {
+        subscription_options.qos.durability = RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
+    }
     if (rcl_subscription_init(&self->subscription, &self->node, type_support,
                               "chatter", &subscription_options) != RCL_RET_OK) {
         goto node_fini;

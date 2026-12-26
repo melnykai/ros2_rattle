@@ -7,14 +7,21 @@
 //! This is an unproved build (`proved = False` in BUILD.bazel). `main` is
 //! `#[unconfined]` because it prints and calls foreign code, so it promises
 //! nothing; the shim's three functions carry no contracts.
+//!
+//! Durability is chosen here, at start: run it with the environment variable
+//! `CHATTER_DURABILITY=transient_local` and the publisher keeps its last
+//! messages for listeners that match later and ask for the same. Without it
+//! the publisher is VOLATILE, the ROS 2 default.
 
+use std::env;
 use std::ffi::{c_int, c_void};
 use std::thread;
 use std::time::Duration;
 
 unsafe extern "C" {
     // Starts ROS and returns an opaque handle, or a null pointer on failure.
-    fn ros_talker_create() -> *mut c_void;
+    // A nonzero `transient_local` makes the publisher TRANSIENT_LOCAL.
+    fn ros_talker_create(transient_local: c_int) -> *mut c_void;
 
     // Publishes one message. The slice becomes a (pointer, length) pair on
     // the C side, as the FFI guide describes. Returns 0 on success.
@@ -29,12 +36,21 @@ unsafe extern "C" {
 /// Set this to a small number to see the clean-shutdown path.
 const LIMIT: u64 = 0;
 
+/// True when CHATTER_DURABILITY=transient_local is set in the environment.
+fn wants_transient_local() -> bool {
+    matches!(env::var("CHATTER_DURABILITY"), Ok(value) if value == "transient_local")
+}
+
 #[unconfined]
 fn main() -> u8 {
-    let handle = unsafe { ros_talker_create() };
+    let transient_local = wants_transient_local();
+    let handle = unsafe { ros_talker_create(if transient_local { 1 } else { 0 }) };
     if handle.is_null() {
         println!("rattle_talker: could not start ROS 2");
         return 1;
+    }
+    if transient_local {
+        println!("rattle_talker: durability TRANSIENT_LOCAL");
     }
 
     let mut count: u64 = 0;

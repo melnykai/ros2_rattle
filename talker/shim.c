@@ -8,7 +8,8 @@
 // The functions are flat and few, as the FFI guide
 // (rattle/rattle/compiler/backend/abi/ffi/README.md) advises: create, publish,
 // destroy. The publish loop and the once-a-second cadence live in the Rattle
-// program (talker/src/main.rt).
+// program (talker/src/main.rt), and so does the choice of durability: the
+// program passes it to ros_talker_create.
 
 #include <stddef.h>
 #include <stdlib.h>
@@ -27,9 +28,13 @@ struct talker {
 };
 
 // Starts ROS, makes a node "rattle_talker" and a publisher on "chatter".
-// Returns an opaque handle, or NULL if any step fails. On failure it undoes
-// whatever it had already built, so the caller never has to clean up a NULL.
-void *ros_talker_create(void) {
+// With `transient_local` nonzero the publisher's durability is
+// TRANSIENT_LOCAL: it keeps the samples in its history (depth 10) for
+// subscribers that match later and ask for the same. With zero it is the
+// default, VOLATILE. Returns an opaque handle, or NULL if any step fails. On
+// failure it undoes whatever it had already built, so the caller never has to
+// clean up a NULL.
+void *ros_talker_create(int transient_local) {
     struct talker *self = calloc(1, sizeof *self);
     if (self == NULL) {
         return NULL;
@@ -59,6 +64,9 @@ void *ros_talker_create(void) {
         ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, String);
     self->publisher = rcl_get_zero_initialized_publisher();
     rcl_publisher_options_t publisher_options = rcl_publisher_get_default_options();
+    if (transient_local) {
+        publisher_options.qos.durability = RMW_QOS_POLICY_DURABILITY_TRANSIENT_LOCAL;
+    }
     if (rcl_publisher_init(&self->publisher, &self->node, type_support,
                            "chatter", &publisher_options) != RCL_RET_OK) {
         goto node_fini;

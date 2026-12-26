@@ -4,13 +4,20 @@
 //! it receives. The ROS work is in the C shim (`listener/shim.c`); this file
 //! holds `main` and the receive loop. Like the talker, it is an unproved
 //! build and `main` is `#[unconfined]`.
+//!
+//! Durability is chosen here, at start: with the environment variable
+//! `CHATTER_DURABILITY=transient_local` the subscription asks for
+//! TRANSIENT_LOCAL, so it also gets what such a publisher kept before they
+//! matched. It then does not match a VOLATILE publisher at all.
 
-use std::ffi::c_void;
+use std::env;
+use std::ffi::{c_int, c_void};
 use std::str;
 
 unsafe extern "C" {
     // Starts ROS and returns an opaque handle, or a null pointer on failure.
-    fn ros_listener_create() -> *mut c_void;
+    // A nonzero `transient_local` makes the subscription TRANSIENT_LOCAL.
+    fn ros_listener_create(transient_local: c_int) -> *mut c_void;
 
     // Waits up to `timeout_ms` for a message. The slice becomes a (pointer,
     // length) pair on the C side. Returns the message length in bytes (which
@@ -25,12 +32,21 @@ unsafe extern "C" {
 /// 0 means run forever and stop with Ctrl-C, as a normal ROS 2 listener does.
 const LIMIT: u64 = 0;
 
+/// True when CHATTER_DURABILITY=transient_local is set in the environment.
+fn wants_transient_local() -> bool {
+    matches!(env::var("CHATTER_DURABILITY"), Ok(value) if value == "transient_local")
+}
+
 #[unconfined]
 fn main() -> u8 {
-    let handle = unsafe { ros_listener_create() };
+    let transient_local = wants_transient_local();
+    let handle = unsafe { ros_listener_create(if transient_local { 1 } else { 0 }) };
     if handle.is_null() {
         println!("rattle_listener: could not start ROS 2");
         return 1;
+    }
+    if transient_local {
+        println!("rattle_listener: durability TRANSIENT_LOCAL");
     }
 
     let mut buffer = [0u8; 256];
