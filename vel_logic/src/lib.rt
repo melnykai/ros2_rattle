@@ -1,0 +1,105 @@
+//! The formally **verified** logic of the velocity limiter node.
+//!
+//! The node (`../vel_limiter`) reads velocity commands and sends on a command
+//! that is safe to give to a motor driver. The requirement, in words:
+//!
+//!   VL-1  The speed sent never exceeds the limit, in either direction.
+//!   VL-2  A command inside the limit is sent unchanged.
+//!   VL-3  When no valid command has arrived for more than `MAX_AGE` cycles,
+//!         the speed sent is zero.
+//!   VL-4  Once the limiter has timed out it stays timed out until a valid
+//!         command arrives.
+//!
+//! Speeds are whole numbers: millimetres per second for the linear speed and
+//! milliradians per second for the turn rate. `age` is the number of cycles
+//! since the last valid command.
+//!
+//! The public functions have **no `requires` clause**: their contracts hold
+//! for every `i64` the caller can pass, so the unproved node cannot call them
+//! wrongly. `#[total]` adds that they never panic and always return.
+//!
+//! What this file does not cover is listed in the README: the conversion
+//! between metres per second and these whole numbers, the timing of a cycle,
+//! and every ROS call are in the unproved node and its C layer.
+
+/// The largest linear speed sent, in millimetres per second (0.5 m/s).
+pub const LIMIT_LINEAR: i64 = 500;
+
+/// The largest turn rate sent, in milliradians per second (1 rad/s).
+pub const LIMIT_ANGULAR: i64 = 1000;
+
+/// The number of cycles a command stays valid without a new one.
+pub const MAX_AGE: i64 = 5;
+
+/// `cmd` held inside `-limit ..= limit`.
+#[total]
+fn clamp(cmd: i64, limit: i64) -> i64
+    requires { limit ≥ℤ pos 0 }
+    ensures {
+        (result ≤ℤ limit)
+        × (result +ℤ limit ≥ℤ pos 0)
+        × ((cmd ≤ℤ limit) → (cmd +ℤ limit ≥ℤ pos 0) → (result ≡ cmd))
+    }
+{
+    if cmd > limit {
+        limit
+    } else if cmd < -limit {
+        -limit
+    } else {
+        cmd
+    }
+}
+
+/// The linear speed to send this cycle (VL-1, VL-2, VL-3).
+#[total]
+pub fn safe_linear(cmd: i64, age: i64) -> i64
+    ensures {
+        (result ≤ℤ pos 500)
+        × (result +ℤ pos 500 ≥ℤ pos 0)
+        × ((pos 5 <ℤ age) → (result ≡ pos 0))
+        × ((age ≤ℤ pos 5) → (cmd ≤ℤ pos 500) → (cmd +ℤ pos 500 ≥ℤ pos 0) → (result ≡ cmd))
+    }
+{
+    if age > MAX_AGE {
+        0
+    } else {
+        clamp(cmd, LIMIT_LINEAR)
+    }
+}
+
+/// The turn rate to send this cycle (VL-1, VL-2, VL-3).
+#[total]
+pub fn safe_angular(cmd: i64, age: i64) -> i64
+    ensures {
+        (result ≤ℤ pos 1000)
+        × (result +ℤ pos 1000 ≥ℤ pos 0)
+        × ((pos 5 <ℤ age) → (result ≡ pos 0))
+        × ((age ≤ℤ pos 5) → (cmd ≤ℤ pos 1000) → (cmd +ℤ pos 1000 ≥ℤ pos 0) → (result ≡ cmd))
+    }
+{
+    if age > MAX_AGE {
+        0
+    } else {
+        clamp(cmd, LIMIT_ANGULAR)
+    }
+}
+
+/// The age for the next cycle (VL-4). `got` is positive when a valid command
+/// arrived in this cycle. The age stops counting once it is past `MAX_AGE`,
+/// so it cannot overflow however long the node runs.
+#[total]
+pub fn next_age(age: i64, got: i64) -> i64
+    ensures {
+        ((pos 0 <ℤ got) → (result ≡ pos 0))
+        × ((got ≤ℤ pos 0) → (pos 5 <ℤ age) → (result ≡ age))
+        × ((got ≤ℤ pos 0) → (age ≤ℤ pos 5) → (result ≡ age +ℤ pos 1))
+    }
+{
+    if got > 0 {
+        0
+    } else if age > MAX_AGE {
+        age
+    } else {
+        age + 1
+    }
+}

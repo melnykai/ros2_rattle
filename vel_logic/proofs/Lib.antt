@@ -1,0 +1,4 @@
+-- Proofs for vel_logic (see src/lib.rt). Every goal is linear arithmetic over
+-- the integers with a case split on the branches, which the `auto` search
+-- tactic closes; no per-function proof record is needed.
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic

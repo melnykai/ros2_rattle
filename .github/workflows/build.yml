@@ -44,6 +44,7 @@ jobs:
             //cpp_talker:cpp_talker //cpp_listener:cpp_listener \
             //add_server:add_server //add_client:add_client \
             //fib_server:fib_server //fib_client:fib_client \
+            //vel_limiter:vel_limiter \
             --disk_cache="$HOME/.cache/bazel-ci-ros2rattle" \
             --jobs=4
 
@@ -52,7 +53,8 @@ jobs:
           for b in talker/talker listener/listener \
                    cpp_talker/cpp_talker cpp_listener/cpp_listener \
                    add_server/add_server add_client/add_client \
-                   fib_server/fib_server fib_client/fib_client; do
+                   fib_server/fib_server fib_client/fib_client \
+                   vel_limiter/vel_limiter; do
             test -x "bazel-bin/$b" && echo "ok: $b" || { echo "missing: $b"; exit 1; }
           done
 
@@ -232,5 +234,23 @@ jobs:
             echo "fibonacci cancel smoke test passed"
           else
             echo "::error::the Fibonacci goal was not canceled as expected"
+            exit 1
+          fi
+
+      - name: Smoke-run the velocity limiter (13 checks by a stock rclpy node)
+        # The limiter's logic is three proved functions (vel_logic); this step
+        # tests the node around them, which is not proved. A stock rclpy node
+        # sends commands on cmd_vel_raw (inside the limit, over it, 1e300, NaN,
+        # infinity, one command and then silence) and checks every Twist the
+        # limiter publishes on cmd_vel. Its own ROS_DOMAIN_ID, localhost-only.
+        # This builds and runs no proof: an unproved program never proves the
+        # crates below it.
+        run: |
+          export PATH="$HOME/.local/bin:/usr/bin:/bin"
+          export ROS_DOMAIN_ID=46
+          if vel_limiter/test/run.sh vel_limiter_check; then
+            echo "velocity limiter smoke test passed"
+          else
+            echo "::error::the velocity limiter failed a check"
             exit 1
           fi

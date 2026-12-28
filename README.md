@@ -59,15 +59,17 @@ From this `ros/` folder:
 bazel build //talker:talker //listener:listener \
             //cpp_talker:cpp_talker //cpp_listener:cpp_listener \
             //add_server:add_server //add_client:add_client \
-            //fib_server:fib_server //fib_client:fib_client
+            //fib_server:fib_server //fib_client:fib_client \
+            //vel_limiter:vel_limiter
 ```
 
 The built programs are at `bazel-bin/talker/talker`,
 `bazel-bin/listener/listener`, the `cpp_*` ports under `bazel-bin/cpp_*/` (see
 "A Rattle port of the C++ demo" below), the service pair under
 `bazel-bin/add_server/` and `bazel-bin/add_client/` (see "A service" below),
-and the action pair under `bazel-bin/fib_server/` and `bazel-bin/fib_client/`
-(see "An action" below).
+the action pair under `bazel-bin/fib_server/` and `bazel-bin/fib_client/`
+(see "An action" below), and the velocity limiter at
+`bazel-bin/vel_limiter/vel_limiter` (see "A velocity limiter" below).
 
 ## Build status
 
@@ -76,11 +78,12 @@ and the action pair under `bazel-bin/fib_server/` and `bazel-bin/fib_client/`
 CI runs on a **self-hosted runner**, because the build needs the prebuilt
 Rattle compiler and a full ROS 2 install — neither is reproducible on a stock
 GitHub-hosted runner. The [`build`](.github/workflows/build.yml) workflow builds
-all eight nodes on every push to `main` (and on manual dispatch), then
-**smoke-runs six exchanges** — the `std_msgs` talker → listener, the same pair
+all nine nodes on every push to `main` (and on manual dispatch), then
+**smoke-runs seven exchanges** — the `std_msgs` talker → listener, the same pair
 with TRANSIENT_LOCAL durability and a **late listener**, the `cpp_*`
 port talker → listener, the `AddTwoInts` service server → client, the
-`Fibonacci` action server → client, and that same action **cancelled mid-goal**
+`Fibonacci` action server → client, that same action **cancelled mid-goal**,
+and the velocity limiter driven by a stock `rclpy` node
 — starting the nodes and confirming the far
 end actually receives what the near end sent (each pinned to its own
 `ROS_DOMAIN_ID` and to `ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST`, so they cannot
@@ -92,10 +95,11 @@ requires approval for all external contributors, so no fork can run code on the
 runner's machine. See [Self-hosted CI](#self-hosted-ci) for how the runner is
 set up.
 
-The eight nodes are **unproved** builds (`proved = False`) — they compile and
-link, and that proves nothing. One function, `add_two`, is proved separately
-and outside CI (see "The first proved function"). CI builds all eight nodes and smoke-runs the six exchanges above, each
-on its own ROS domain. Interop against the *stock* ROS 2 tooling was
+The nine nodes are **unproved** builds (`proved = False`) — they compile and
+link, and that proves nothing. Two small crates are proved separately and
+outside CI: `add_logic` (see "The first proved function") and `vel_logic` (see
+"A velocity limiter"). CI builds all nine nodes and smoke-runs the seven
+exchanges above, each on its own ROS domain. Interop against the *stock* ROS 2 tooling was
 additionally verified by hand (it depends on separately launched external nodes
 and stays out of CI). Last manual interop verification **2026-12-22**:
 
@@ -109,6 +113,7 @@ and stays out of CI). Last manual interop verification **2026-12-22**:
 | `//add_client:add_client` | ✅ | ✅ CI service; by hand vs stock C++ server |
 | `//fib_server:fib_server` | ✅ | ✅ CI action + cancel; by hand vs `ros2 action send_goal` (incl. Ctrl-C cancel) |
 | `//fib_client:fib_client` | ✅ | ✅ CI action: feedback + result, and cancel path |
+| `//vel_limiter:vel_limiter` | ✅ | ✅ CI: 13 checks by a stock `rclpy` node; by hand vs `ros2 topic pub` and `echo` |
 
 Toolchain: Rattle compiler at `../rattle/rattle/build/rattle`, Bazel 9.3.1,
 ROS 2 Lyrical Luth on Ubuntu 26.04 (`x86_64`).
@@ -318,8 +323,8 @@ GIF reproducible with `demo/capture_service.py` + `demo/render_service.py`.
 
 ### The first proved function: `add_two`
 
-The crate `add_logic/` holds one function, and it is the only proved code in
-this repository:
+The crate `add_logic/` holds one function. It was the first proved code in
+this repository (the second is the logic of the velocity limiter, below):
 
 ```rust
 #[total]
@@ -421,6 +426,122 @@ returning the partial sequence it had produced so far.
 GIFs reproducible with `demo/capture_fib.py` + `demo/render_fib.py` (set
 `FIB_CANCEL_AFTER` for the cancel one).
 
+## A velocity limiter: the logic is proved
+
+`vel_limiter` is the first node here whose decisions are made by proved code.
+It reads `geometry_msgs/msg/Twist` commands on `cmd_vel_raw` and publishes a
+`Twist` on `cmd_vel` ten times a second, as a node between a planner or a
+joystick and a motor driver would. Four requirements:
+
+| | Requirement |
+| --- | --- |
+| **VL-1** | The speed sent never exceeds the limit, in either direction: 0.5 m/s for `linear.x`, 1 rad/s for `angular.z`. |
+| **VL-2** | A command inside the limit is sent unchanged. |
+| **VL-3** | When no valid command has arrived for more than 5 cycles (0.5 s), the speed sent is zero. |
+| **VL-4** | Once the limiter has timed out, it stays timed out until a valid command arrives. |
+
+The crate `vel_logic/` states them as contracts on three functions. They work
+in whole numbers: millimetres per second, milliradians per second, and an
+`age` counted in cycles since the last valid command. This is the one for the
+linear speed:
+
+```rust
+#[total]
+pub fn safe_linear(cmd: i64, age: i64) -> i64
+    ensures {
+        (result ≤ℤ pos 500)
+        × (result +ℤ pos 500 ≥ℤ pos 0)
+        × ((pos 5 <ℤ age) → (result ≡ pos 0))
+        × ((age ≤ℤ pos 5) → (cmd ≤ℤ pos 500) → (cmd +ℤ pos 500 ≥ℤ pos 0) → (result ≡ cmd))
+    }
+{
+    if age > MAX_AGE {
+        0
+    } else {
+        clamp(cmd, LIMIT_LINEAR)
+    }
+}
+```
+
+Read the four lines of `ensures` as: the result is at most 500; it is at least
+-500; if the age is more than 5 the result is 0; and if the age is at most 5
+and the command is between -500 and 500, the result is the command.
+`safe_angular` is the same with 1000, and `next_age` counts the cycles: it
+returns 0 when a command arrived, one more when none did, and stops counting
+once it is past 5, so it cannot overflow however long the node runs.
+
+Unlike `add_two`, these three functions have **no `requires` clause**. Their
+contracts hold for every `i64` the caller can pass, so there is no run-time
+guard that the proof depends on, and the unproved node cannot call them
+wrongly.
+
+### What is proved, and what isn't
+
+| | |
+| --- | --- |
+| **Proved** | For every command and every age, as whole numbers: `safe_linear` and `safe_angular` return a value inside the limit (VL-1), return an in-limit command unchanged while the age is at most 5 (VL-2), and return 0 once the age is more than 5 (VL-3). `next_age` keeps a timed-out age timed out until a command arrives (VL-4). None of the three overflows, panics or fails to return. |
+| **Tested** | The node as a whole, by a stock `rclpy` node that sends commands and checks every `Twist` published: 13 checks, among them commands of 0.8 m/s, `1e300`, NaN and infinity, and one single command followed by silence. |
+| **Not proved** | That the node calls the three functions on every cycle and publishes what they return: `main` and its loop are an unproved build. |
+| **Not proved** | The conversion between metres per second (`double`) and whole millimetres per second, in the C shim. A NaN or an infinite command is refused there and counts as no command. |
+| **Not proved** | Time. A cycle is 100 ms by the shim's clock, and nothing proves that it is, or that a command arrives at the motor in time. |
+| **Not proved** | The C shim, rcl, the middleware, and whatever listens on `cmd_vel`. |
+
+Only `linear.x` and `angular.z` are used. The four other fields of the `Twist`
+are published as zero.
+
+### Run it
+
+```sh
+source /opt/ros/lyrical/setup.bash
+./bazel-bin/vel_limiter/vel_limiter
+```
+
+In a second terminal, send a command that is too fast, twenty times:
+
+```sh
+ros2 topic pub -r 10 --times 20 /cmd_vel_raw geometry_msgs/msg/Twist \
+    "{linear: {x: 0.8}, angular: {z: -2.5}}"
+```
+
+The limiter prints, for each command and then once when they stop:
+
+```
+in: 800 mm/s, -2500 mrad/s -> out: 500 mm/s, -1000 mrad/s (limited)
+no command for more than 5 cycles: sending zero
+```
+
+`ros2 topic echo /cmd_vel` in a third terminal shows `x: 0.5` and `z: -1.0`
+while the commands arrive, and zeros before and after.
+
+The scripted check starts the node and runs all 13 checks (it needs `rclpy`,
+which a ROS 2 desktop install has):
+
+```sh
+vel_limiter/test/run.sh /tmp/vel-limiter-check
+```
+
+### Run the proof
+
+```sh
+bazel build //vel_logic      # proves the three contracts; do not use //... on a small machine
+```
+
+As for `add_two`, the proof was run by hand on a second machine that already
+had the prover's support code built, on 2026-12-28, against the same two files
+(`vel_logic/src/lib.rt`, `vel_logic/proofs/Lib.antt`, compared by SHA-256).
+The build passed in 26 seconds; every goal was closed by the `auto` tactic.
+Four controls, each with one deliberate fault, were refused, each with the
+faulty function named:
+
+| Fault put in | Refused in |
+| --- | --- |
+| The timeout check removed from `safe_linear` | `safe_linear` |
+| `clamp` lets a command above the limit through | `clamp` |
+| `next_age` always counts up, so it can overflow | `next_age` |
+| The contract of `safe_angular` claims 999 where the code allows 1000 | `safe_angular` |
+
+CI builds the node, which links `vel_logic`'s code and runs no proof.
+
 ## Installing ROS 2
 
 Lyrical Luth ships Tier-1 debs for Ubuntu 26.04 (Resolute Raccoon). The
@@ -477,8 +598,11 @@ listener, plus the timer-less `cpp_*` port of `demo_nodes_cpp`), a **service**
 (the `AddTwoInts` `add_server`/`add_client`), and an **action** (the `Fibonacci`
 `fib_server`/`fib_client`). All build and run on ROS 2 Lyrical (Ubuntu 26.04),
 verified by running the nodes together and against the stock ROS 2 tooling.
-Every node is an **unproved** build. One function is proved: `add_two`, the
-addition that `add_server` calls. Not covered here: QoS beyond durability,
+A ninth node, the **velocity limiter**, puts proved logic between a command
+and a motor driver.
+Every node is an **unproved** build. Two crates are proved: `add_logic`
+(`add_two`, the addition that `add_server` calls) and `vel_logic` (the three
+functions that decide what the velocity limiter sends). Not covered here: QoS beyond durability,
 parameters,
 and a by-hand (non-Bazel) link.
 

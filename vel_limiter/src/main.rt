@@ -1,0 +1,104 @@
+//! A velocity limiter node, in Rattle.
+//!
+//! It reads geometry_msgs/msg/Twist commands on `cmd_vel_raw` and publishes a
+//! Twist on `cmd_vel` ten times a second. What it publishes is decided by the
+//! three proved functions of the `vel_logic` crate:
+//!
+//!   * the speed sent never exceeds the limit (500 mm/s forward or backward,
+//!     1000 mrad/s of turn),
+//!   * a command inside the limit is sent unchanged,
+//!   * when no valid command has arrived for more than 5 cycles (0.5 s), zero
+//!     is sent, and it stays zero until a valid command arrives.
+//!
+//! This file is an unproved build: `main`, its loop and the calls into the C
+//! shim (`vel_limiter/shim.c`) are not proved. The shim keeps the time of a
+//! cycle, converts metres per second to whole millimetres per second, and
+//! makes the ROS calls. Only `linear.x` and `angular.z` are used; the four
+//! other fields of the Twist are published as zero.
+
+use std::ffi::c_void;
+
+use vel_logic::{next_age, safe_angular, safe_linear, MAX_AGE};
+
+unsafe extern "C" {
+    // Starts ROS and returns an opaque handle, or a null pointer on failure.
+    fn ros_vel_limiter_create() -> *mut c_void;
+
+    // Runs one cycle of `period_ms`: waits until its end and takes the
+    // commands that arrive meanwhile. Returns 1 if a valid command arrived
+    // (readable below), 0 if none did, -1 on a fatal error.
+    fn ros_vel_limiter_cycle(handle: *mut c_void, period_ms: u64) -> i64;
+
+    // The last valid command taken, in mm/s and in mrad/s.
+    fn ros_vel_limiter_cmd_linear(handle: *mut c_void) -> i64;
+    fn ros_vel_limiter_cmd_angular(handle: *mut c_void) -> i64;
+
+    // How many commands the last cycle refused (NaN or infinite).
+    fn ros_vel_limiter_rejected(handle: *mut c_void) -> i64;
+
+    // Publishes one command, in mm/s and mrad/s. Returns 0 on success.
+    fn ros_vel_limiter_publish(handle: *mut c_void, linear: i64, angular: i64) -> i64;
+
+    // Shuts ROS down and frees the handle.
+    fn ros_vel_limiter_destroy(handle: *mut c_void);
+}
+
+/// The length of one cycle, in milliseconds (10 Hz).
+const PERIOD_MS: u64 = 100;
+
+#[unconfined]
+fn main() -> u8 {
+    let handle = unsafe { ros_vel_limiter_create() };
+    if handle.is_null() {
+        println!("rattle_vel_limiter: could not start ROS 2");
+        return 1;
+    }
+    println!("rattle_vel_limiter: cmd_vel_raw -> cmd_vel, limits 500 mm/s and 1000 mrad/s, zero after 5 cycles of 100 ms without a command");
+
+    let mut cmd_linear: i64 = 0;
+    let mut cmd_angular: i64 = 0;
+    // Timed out until the first command arrives, so the node starts at zero.
+    let mut age: i64 = MAX_AGE + 1;
+    let mut timed_out = true;
+    loop {
+        let got = unsafe { ros_vel_limiter_cycle(handle, PERIOD_MS) };
+        if got < 0 {
+            println!("rattle_vel_limiter: wait failed, stopping");
+            break;
+        }
+        let rejected = unsafe { ros_vel_limiter_rejected(handle) };
+        if rejected > 0 {
+            println!("refused {rejected} command(s): not a finite number");
+        }
+        if got > 0 {
+            cmd_linear = unsafe { ros_vel_limiter_cmd_linear(handle) };
+            cmd_angular = unsafe { ros_vel_limiter_cmd_angular(handle) };
+        }
+
+        // The node's logic: three proved functions.
+        age = next_age(age, got);
+        let linear = safe_linear(cmd_linear, age);
+        let angular = safe_angular(cmd_angular, age);
+
+        if unsafe { ros_vel_limiter_publish(handle, linear, angular) } != 0 {
+            println!("rattle_vel_limiter: publish failed");
+            break;
+        }
+
+        if got > 0 {
+            if linear != cmd_linear || angular != cmd_angular {
+                println!("in: {cmd_linear} mm/s, {cmd_angular} mrad/s -> out: {linear} mm/s, {angular} mrad/s (limited)");
+            } else {
+                println!("in: {cmd_linear} mm/s, {cmd_angular} mrad/s -> out: {linear} mm/s, {angular} mrad/s");
+            }
+        }
+        let now_timed_out = age > MAX_AGE;
+        if now_timed_out && !timed_out {
+            println!("no command for more than 5 cycles: sending zero");
+        }
+        timed_out = now_timed_out;
+    }
+
+    unsafe { ros_vel_limiter_destroy(handle) };
+    0
+}
